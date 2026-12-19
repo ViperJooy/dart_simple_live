@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:simple_live_app/app/zeekr.dart';
 import 'package:auto_orientation_v2/auto_orientation_v2.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:file_picker/file_picker.dart';
@@ -288,7 +289,7 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
     _pipSubscription?.cancel();
     //pip.dispose();
     await SystemChrome.setEnabledSystemUIMode(
-      SystemUiMode.edgeToEdge,
+      isZeekr ? SystemUiMode.manual : SystemUiMode.edgeToEdge,
       overlays: SystemUiOverlay.values,
     );
 
@@ -305,9 +306,15 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
     await WakelockPlus.disable();
   }
 
+  final _viewportSession = Object();
+
   /// 进入全屏
   void enterFullScreen() {
     fullScreenState.value = true;
+    if (isZeekr) {
+      ZeekrViewport.setFullscreen(_viewportSession, true);
+      return;
+    }
     if (Platform.isAndroid || Platform.isIOS) {
       //全屏
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
@@ -323,6 +330,11 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
 
   /// 退出全屏
   void exitFull() {
+    if (isZeekr) {
+      ZeekrViewport.setFullscreen(_viewportSession, false);
+      fullScreenState.value = false;
+      return;
+    }
     if (Platform.isAndroid || Platform.isIOS) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge,
           overlays: SystemUiOverlay.values);
@@ -565,14 +577,15 @@ mixin PlayerGestureControlMixin
       return;
     }
 
-    final dy = details.globalPosition.dy;
+    final position = isZeekr ? details.localPosition : details.globalPosition;
+    final dy = position.dy;
     // 开始位置必须是中间2/4的位置
     if (dy < Get.height * 0.25 || dy > Get.height * 0.75) {
       return;
     }
 
     verStartPosition = dy;
-    leftVerticalDrag = details.globalPosition.dx < Get.width / 2;
+    leftVerticalDrag = position.dx < Get.width / 2;
 
     throttle = DelayedThrottle(200);
 
@@ -600,12 +613,13 @@ mixin PlayerGestureControlMixin
     //String text = "";
     //double value = 0.0;
 
-    Log.logPrint("$verStartPosition/${e.globalPosition.dy}");
+    final dy = isZeekr ? e.localPosition.dy : e.globalPosition.dy;
+    Log.logPrint("$verStartPosition/$dy");
 
     if (leftVerticalDrag) {
-      setGestureBrightness(e.globalPosition.dy);
+      setGestureBrightness(dy);
     } else {
-      setGestureVolume(e.globalPosition.dy);
+      setGestureVolume(dy);
     }
   }
 
@@ -899,6 +913,7 @@ class PlayerController extends BaseController
   Future<void> teardown() async {
     if (_tornDown) return;
     _tornDown = true;
+    if (isZeekr) ZeekrViewport.setFullscreen(_viewportSession, false);
     Log.w("播放器关闭");
     if (smallWindowState.value) {
       exitSmallWindow();

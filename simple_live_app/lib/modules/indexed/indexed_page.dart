@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/app_style.dart';
+import 'package:simple_live_app/app/zeekr.dart';
 
 import 'indexed_controller.dart';
 
@@ -18,6 +19,7 @@ class IndexedPage extends GetView<IndexedController> {
                 visible: orientation == Orientation.landscape,
                 child: Obx(
                   () => NavigationRail(
+                    minWidth: isZeekr ? 68 : null,
                     selectedIndex: controller.index.value,
                     onDestinationSelected: controller.setIndex,
                     labelType: NavigationRailLabelType.none,

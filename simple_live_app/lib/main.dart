@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:simple_live_app/app/zeekr.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
@@ -113,7 +114,10 @@ void main(List<String> args) async {
     RoomProcessStore.cleanupOldSnapshots();
     RoomProcessStore.startWriteApplier();
   }
-  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  SystemChrome.setEnabledSystemUIMode(
+    isZeekr ? SystemUiMode.manual : SystemUiMode.edgeToEdge,
+    overlays: SystemUiOverlay.values,
+  );
   //设置状态栏为透明
   SystemUiOverlayStyle systemUiOverlayStyle = const SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
@@ -306,6 +310,8 @@ class MyApp extends StatelessWidget {
           loadingBuilder: ((msg) => const AppLoaddingWidget()),
           //字体大小不跟随系统变化
           builder: (context, child) {
+            if (isZeekr) return ZeekrViewport(child: child!);
+
             // Fix for HyperOS windowed-mode Flutter bug:
             // - Values > 50 indicate the bug (windowed mode on HyperOS)
             // - Values == 0 are valid for fullscreen/immersive mode and must NOT be treated as abnormal

@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:simple_live_app/app/zeekr.dart';
 
 import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/app/log.dart';
@@ -45,7 +46,7 @@ class AppSettingsController extends GetxController {
         .getValue(LocalStorageService.kDanmuFontWeight, 4);
 
     hardwareDecode.value = LocalStorageService.instance
-        .getValue(LocalStorageService.kHardwareDecode, true);
+        .getValue(LocalStorageService.kHardwareDecode, !isZeekr);
     desktopMultiWindow.value = LocalStorageService.instance
         .getValue(LocalStorageService.kDesktopMultiWindow, true);
     chatTextSize.value = LocalStorageService.instance

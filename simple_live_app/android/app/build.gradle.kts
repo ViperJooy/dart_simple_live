@@ -1,3 +1,4 @@
+import java.util.Base64
 import java.util.Properties
 import java.io.FileInputStream
 
@@ -13,6 +14,11 @@ val keystorePropertiesFile = rootProject.file("key.properties")
 if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
+
+// 用同一个构建开关隔离车机版的安装包和 Flutter 布局。
+val zeekr = providers.gradleProperty("dart-defines").orNull.orEmpty()
+    .split(',').filter { it.isNotBlank() }
+    .any { String(Base64.getDecoder().decode(it)) == "ZEEKR=true" }
 
 android {
     namespace = "com.xycz.simple_live"
@@ -31,12 +37,21 @@ android {
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.xycz.simple_live"
+        if (zeekr) applicationIdSuffix = ".zeekr"
+        manifestPlaceholders["appLabel"] = if (zeekr) "Simple Live 车机版" else "Simple Live"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+    }
+
+    if (zeekr) {
+        packaging.jniLibs {
+            excludes += setOf("**/armeabi-v7a/**", "**/x86_64/**", "**/x86/**")
+            useLegacyPackaging = true
+        }
     }
 
     signingConfigs {
