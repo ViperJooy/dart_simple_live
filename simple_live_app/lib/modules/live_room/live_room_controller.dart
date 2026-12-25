@@ -522,7 +522,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   var _streamRecoveryStopped = false;
 
   bool get _streamRecoveryPaused =>
-      isBackground && AppSettingsController.instance.playerAutoPause.value;
+      !isIosPipActive.value &&
+      isBackground &&
+      AppSettingsController.instance.playerAutoPause.value;
 
   /// 重试冷却时间
   ///
@@ -1287,6 +1289,7 @@ ${error?.stackTrace}''');
     if (state == AppLifecycleState.resumed) {
       Log.d("返回前台");
       isBackground = false;
+      reattachIosVideoIfNeeded();
       if (_retryPending) handleStreamStall();
     }
   }

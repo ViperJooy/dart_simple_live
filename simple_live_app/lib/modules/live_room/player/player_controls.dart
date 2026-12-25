@@ -187,7 +187,7 @@ Widget buildFullControls(
                     ),
                   ),
                   Visibility(
-                    visible: Platform.isAndroid,
+                    visible: Platform.isAndroid || Platform.isIOS,
                     child: IconButton(
                       onPressed: () {
                         controller.enablePIP();
@@ -596,17 +596,18 @@ Widget buildControls(
                     ),
                   ),
                 ),
-                Visibility(
-                  visible: !Platform.isAndroid && !Platform.isIOS,
-                  child: IconButton(
-                    onPressed: () {
+                IconButton(
+                  onPressed: () {
+                    if (Platform.isAndroid || Platform.isIOS) {
+                      controller.enablePIP();
+                    } else {
                       controller.enterSmallWindow();
-                    },
-                    icon: const Icon(
-                      Icons.picture_in_picture,
-                      color: Colors.white,
-                      size: 24,
-                    ),
+                    }
+                  },
+                  icon: const Icon(
+                    Icons.picture_in_picture,
+                    color: Colors.white,
+                    size: 24,
                   ),
                 ),
                 IconButton(

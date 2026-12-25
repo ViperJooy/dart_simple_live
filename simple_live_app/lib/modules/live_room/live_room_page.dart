@@ -256,21 +256,23 @@ class LiveRoomPage extends GetView<LiveRoomController> {
     }
     return Stack(
       children: [
-        Video(
-          key: controller.globalPlayerKey,
-          controller: controller.videoController,
-          pauseUponEnteringBackgroundMode:
-              AppSettingsController.instance.playerAutoPause.value,
-          resumeUponEnteringForegroundMode:
-              AppSettingsController.instance.playerAutoPause.value,
-          controls: (state) {
-            return playerControls(state, controller);
-          },
-          aspectRatio: aspectRatio,
-          fit: boxFit,
-          // 自己实现
-          wakelock: false,
-        ),
+        Obx(() {
+          final autoPause = !controller.isIosPipActive.value &&
+              AppSettingsController.instance.playerAutoPause.value;
+          return Video(
+            key: controller.globalPlayerKey,
+            controller: controller.videoController,
+            pauseUponEnteringBackgroundMode: autoPause,
+            resumeUponEnteringForegroundMode: autoPause,
+            controls: (state) {
+              return playerControls(state, controller);
+            },
+            aspectRatio: aspectRatio,
+            fit: boxFit,
+            // 自己实现
+            wakelock: false,
+          );
+        }),
         Obx(
           () => Visibility(
             visible: !controller.liveStatus.value,
@@ -781,19 +783,20 @@ class LiveRoomPage extends GetView<LiveRoomController> {
   }
 
   void showMore() {
-    showModalBottomSheet(
+    Utils.showSafeModalBottomSheet(
       context: Get.context!,
       constraints: const BoxConstraints(
         maxWidth: 600,
       ),
       isScrollControlled: true,
-      builder: (_) => Container(
-        padding: EdgeInsets.only(
-          bottom: AppStyle.bottomBarHeight,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
+      builder: (_) => SingleChildScrollView(
+        child: Container(
+          padding: EdgeInsets.only(
+            bottom: AppStyle.bottomBarHeight,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
             ListTile(
               leading: const Icon(Icons.refresh),
               title: const Text("刷新"),
@@ -838,7 +841,7 @@ class LiveRoomPage extends GetView<LiveRoomController> {
               },
             ),
             Visibility(
-              visible: Platform.isAndroid,
+              visible: Platform.isAndroid || Platform.isIOS,
               child: ListTile(
                 leading: const Icon(Icons.picture_in_picture),
                 title: const Text("小窗播放"),
@@ -896,6 +899,7 @@ class LiveRoomPage extends GetView<LiveRoomController> {
             ),
           ],
         ),
+      ),
       ),
     );
   }

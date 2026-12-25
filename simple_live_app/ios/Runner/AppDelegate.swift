@@ -12,6 +12,9 @@ import Flutter
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "IosPipPlugin") {
+      IosPipPlugin.register(with: registrar)
+    }
   }
 
 }
