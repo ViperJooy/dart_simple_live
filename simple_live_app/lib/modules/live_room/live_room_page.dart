@@ -15,6 +15,7 @@ import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
 import 'package:simple_live_app/modules/live_room/live_room_layout.dart';
 import 'package:simple_live_app/modules/live_room/player/player_controls.dart';
 import 'package:simple_live_app/services/follow_service.dart';
+import 'package:simple_live_app/services/ios_pip_session_manager.dart';
 import 'package:simple_live_app/widgets/desktop_refresh_button.dart';
 import 'package:simple_live_app/widgets/follow_user_item.dart';
 import 'package:simple_live_app/widgets/keep_alive_wrapper.dart';
@@ -26,8 +27,31 @@ import 'package:simple_live_app/widgets/settings/settings_switch.dart';
 import 'package:simple_live_app/widgets/superchat_card.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 
-class LiveRoomPage extends GetView<LiveRoomController> {
+class LiveRoomPage extends StatefulWidget {
   const LiveRoomPage({Key? key}) : super(key: key);
+
+  @override
+  State<LiveRoomPage> createState() => _LiveRoomPageState();
+}
+
+class _LiveRoomPageState extends State<LiveRoomPage> {
+  late final LiveRoomController controller = Get.find<LiveRoomController>();
+
+  @override
+  void initState() {
+    super.initState();
+    if (Platform.isIOS) {
+      IosPipSessionManager.instance.onLiveRoomMounted(controller);
+    }
+  }
+
+  @override
+  void dispose() {
+    if (Platform.isIOS) {
+      IosPipSessionManager.instance.onLiveRoomUnmounted(controller);
+    }
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {

@@ -22,13 +22,16 @@ import 'package:simple_live_app/modules/live_room/player/player_controller.dart'
 import 'package:simple_live_app/modules/settings/danmu_settings_page.dart';
 import 'package:simple_live_app/services/db_service.dart';
 import 'package:simple_live_app/services/follow_service.dart';
+import 'package:simple_live_app/services/ios_pip_session_manager.dart';
 import 'package:simple_live_app/widgets/desktop_refresh_button.dart';
 import 'package:simple_live_app/widgets/follow_user_item.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
-class LiveRoomController extends PlayerController with WidgetsBindingObserver {
+class LiveRoomController extends PlayerController
+    with WidgetsBindingObserver
+    implements IosPipHostedRoom {
   final Site pSite;
   final String pRoomId;
   late LiveDanmaku liveDanmaku;
@@ -42,8 +45,10 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   late Rx<Site> rxSite;
+  @override
   Site get site => rxSite.value;
   late Rx<String> rxRoomId;
+  @override
   String get roomId => rxRoomId.value;
 
   Rx<LiveRoomDetail?> detail = Rx<LiveRoomDetail?>(null);
@@ -160,6 +165,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   void scrollListener() {
+    if (!scrollController.hasClients || scrollController.positions.length != 1) {
+      return;
+    }
     if (scrollController.position.userScrollDirection ==
         ScrollDirection.forward) {
       disableAutoScroll.value = true;
@@ -1289,9 +1297,32 @@ ${error?.stackTrace}''');
     if (state == AppLifecycleState.resumed) {
       Log.d("返回前台");
       isBackground = false;
-      reattachIosVideoIfNeeded();
       if (_retryPending) handleStreamStall();
     }
+  }
+
+  @override
+  void onIosManualPipStarted() {
+    IosPipSessionManager.instance.onManualPipStarted(this);
+  }
+
+  @override
+  Future<bool> onIosPipRestoreUserInterface(int? handle) {
+    return IosPipSessionManager.instance.handleRestoreUserInterface(handle);
+  }
+
+  @override
+  void onIosPipStopped({
+    required bool restored,
+    required bool inBackground,
+  }) {
+    unawaited(
+      IosPipSessionManager.instance.handlePipStopped(
+        this,
+        restored: restored,
+        inBackground: inBackground,
+      ),
+    );
   }
 
   // 用于启动开播时长计算和更新的函数
@@ -1347,6 +1378,7 @@ ${error?.stackTrace}''');
     liveDanmaku.stop();
     danmakuController = null;
     _liveDurationTimer?.cancel(); // 页面关闭时取消定时器
+    IosPipSessionManager.instance.clearIfHosted(this);
     super.onClose();
   }
 }

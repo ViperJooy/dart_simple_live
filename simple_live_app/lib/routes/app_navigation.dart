@@ -12,6 +12,7 @@ import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/models/sync_client_info_model.dart';
 import 'package:simple_live_app/routes/route_path.dart';
 import 'package:simple_live_app/services/bilibili_account_service.dart';
+import 'package:simple_live_app/services/ios_pip_session_manager.dart';
 import 'package:simple_live_app/services/sync_service.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 
@@ -59,6 +60,17 @@ class AppNavigator {
       await Get.find<MultiWindowService>()
           .openRoom(site: site, roomId: roomId, title: '');
       return;
+    }
+
+    if (Platform.isIOS) {
+      if (IosPipSessionManager.instance.matchesActivePip(site.id, roomId)) {
+        await IosPipSessionManager.instance
+            .restoreActiveSessionFromAppNavigation();
+        return;
+      }
+      if (IosPipSessionManager.instance.hasActivePipSession) {
+        await IosPipSessionManager.instance.closeActivePipSession();
+      }
     }
 
     Get.toNamed(RoutePath.kLiveRoomDetail, arguments: site, parameters: {

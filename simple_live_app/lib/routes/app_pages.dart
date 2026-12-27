@@ -1,6 +1,9 @@
 // ignore_for_file: prefer_inlined_adds
 
+import 'dart:io';
+
 import 'package:get/get.dart';
+import 'package:simple_live_app/services/ios_pip_session_manager.dart';
 import 'package:simple_live_app/modules/category/detail/category_detail_controller.dart';
 import 'package:simple_live_app/modules/category/detail/category_detail_page.dart';
 import 'package:simple_live_app/modules/indexed/indexed_controller.dart';
@@ -98,12 +101,28 @@ class AppPages {
     GetPage(
       name: RoutePath.kLiveRoomDetail,
       page: () => const LiveRoomPage(),
-      binding: BindingsBuilder.put(
-        () => LiveRoomController(
-          pSite: Get.arguments,
-          pRoomId: Get.parameters["roomId"] ?? "",
-        ),
-      ),
+      binding: BindingsBuilder(() {
+        final site = Get.arguments;
+        final roomId = Get.parameters["roomId"] ?? "";
+        if (Platform.isIOS) {
+          final existing = IosPipSessionManager.instance
+              .claimHostedControllerIfMatching(site.id, roomId);
+          if (existing != null && Get.isRegistered<LiveRoomController>()) {
+            return;
+          }
+          if (Get.isRegistered<LiveRoomController>()) {
+            Get.delete<LiveRoomController>(force: true);
+          }
+          Get.put<LiveRoomController>(
+            LiveRoomController(pSite: site, pRoomId: roomId),
+            permanent: true,
+          );
+          return;
+        }
+        Get.put<LiveRoomController>(
+          LiveRoomController(pSite: site, pRoomId: roomId),
+        );
+      }),
     ),
     //弹幕设置
     GetPage(

@@ -498,12 +498,69 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
 
   /// iOS 画中画当前是否激活
   RxBool isIosPipActive = false.obs;
-  bool _iosPipAttached = false;
+  bool isIosPipStarting = false;
+  bool _iosPipPrepared = false;
+  bool _iosPipPreparing = false;
+  bool _iosPipManualStart = false;
   bool _iosPipTransitioning = false;
-  bool _iosPipRestoring = false;
-  bool _mediaKitVideoDisposed = false;
-  bool _pendingIosVideoReattach = false;
-  String _savedIosHwdec = 'auto';
+  int? _iosPipHandle;
+
+  int? get iosPipHandle => _iosPipHandle;
+  bool get isIosPipActiveValue => isIosPipActive.value;
+  set isIosPipActiveValue(bool value) => isIosPipActive.value = value;
+  bool get isIosPipStartingValue => isIosPipStarting;
+  set isIosPipStartingValue(bool value) => isIosPipStarting = value;
+  bool get isFullScreenValue => fullScreenState.value;
+
+  bool get shouldSurvivePageUnmountForIosPip =>
+      Platform.isIOS && (isIosPipActive.value || isIosPipStarting);
+
+  String get _currentIosHwdec =>
+      AppSettingsController.instance.customPlayerOutput.value
+          ? AppSettingsController.instance.videoHardwareDecoder.value
+          : 'auto';
+
+  bool get _iosAutoStartPipOnBackground =>
+      !AppSettingsController.instance.playerAutoPause.value;
+
+  /// 子类（LiveRoomController）覆盖以接入全局 PiP 会话管理
+  void onIosManualPipStarted() {}
+
+  Future<bool> onIosPipRestoreUserInterface(int? handle) async => true;
+
+  void onIosPipStopped({
+    required bool restored,
+    required bool inBackground,
+  }) {}
+
+  void restoreDanmakuAfterPip() {
+    danmakuController?.clear();
+    showDanmakuState.value = danmakuStateBeforePIP;
+  }
+
+  void pausePlaybackFromPip() {
+    player.pause();
+  }
+
+  void prepareForIosPipRouteRestore() {
+    globalPlayerKey = GlobalKey<VideoState>();
+    globalDanmuKey = GlobalKey();
+  }
+
+  void onIosLiveRoomPageMounted() {
+    final handle = _iosPipHandle;
+    if (Platform.isIOS && handle != null) {
+      IosPipService.setFlutterSurfaceAttached(handle: handle, attached: true);
+    }
+  }
+
+  void onIosLiveRoomPageDetachedForPip() {
+    danmakuController = null;
+    final handle = _iosPipHandle;
+    if (Platform.isIOS && handle != null) {
+      IosPipService.setFlutterSurfaceAttached(handle: handle, attached: false);
+    }
+  }
 
   Future enablePIP() async {
     if (Platform.isIOS) {
@@ -551,12 +608,83 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
     });
   }
 
-  Future<void> _enableIosPIP() async {
-    if (_iosPipTransitioning || isIosPipActive.value) {
+  Future<void> prepareIosPipIfReady() async {
+    if (!Platform.isIOS || _iosPipPrepared || _iosPipPreparing) {
       return;
     }
-    if (!await IosPipService.isSupported()) {
-      SmartDialog.showToast("设备不支持小窗播放");
+    final width = player.state.width ?? 0;
+    final height = player.state.height ?? 0;
+    if (width <= 0 || height <= 0) {
+      return;
+    }
+    _iosPipPreparing = true;
+    try {
+      if (!await IosPipService.isSupported()) {
+        return;
+      }
+      final handle = await player.handle;
+      _iosPipHandle = handle;
+
+      IosPipService.setHandler(
+        owner: this,
+        onPipWillStart: (_) {
+          isIosPipActive.value = true;
+          isIosPipStarting = true;
+          if (_iosPipManualStart) {
+            _iosPipManualStart = false;
+            onIosManualPipStarted();
+          } else {
+            danmakuStateBeforePIP = showDanmakuState.value;
+            if (AppSettingsController.instance.pipHideDanmu.value &&
+                danmakuStateBeforePIP) {
+              showDanmakuState.value = false;
+            }
+            danmakuController?.clear();
+            showControlsState.value = false;
+          }
+        },
+        onPipStarted: (_) {
+          Log.d("iOS PiP started");
+          isIosPipActive.value = true;
+          isIosPipStarting = false;
+        },
+        onPipRestoreUserInterface: (h) {
+          return onIosPipRestoreUserInterface(h);
+        },
+        onPipFailed: (_, error) {
+          Log.w("iOS PiP failed: $error");
+          isIosPipActive.value = false;
+          isIosPipStarting = false;
+          _iosPipManualStart = false;
+        },
+        onPipStopped: (_, restored, inBackground) {
+          onIosPipStopped(restored: restored, inBackground: inBackground);
+        },
+        onSetPlaying: (_, playing) {
+          if (playing) {
+            player.play();
+          } else {
+            player.pause();
+          }
+        },
+      );
+
+      final prepared = await IosPipService.preparePip(
+        handle: handle,
+        isPlaying: player.state.playing,
+        autoStartOnBackground: _iosAutoStartPipOnBackground,
+        hwdec: _currentIosHwdec,
+      );
+      _iosPipPrepared = prepared;
+    } catch (e) {
+      Log.logPrint(e);
+    } finally {
+      _iosPipPreparing = false;
+    }
+  }
+
+  Future<void> _enableIosPIP() async {
+    if (_iosPipTransitioning || isIosPipActive.value) {
       return;
     }
     final width = player.state.width ?? 0;
@@ -565,173 +693,55 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
       SmartDialog.showToast("请等待画面加载后再开启小窗");
       return;
     }
-
-    danmakuStateBeforePIP = showDanmakuState.value;
-    if (AppSettingsController.instance.pipHideDanmu.value &&
-        danmakuStateBeforePIP) {
-      showDanmakuState.value = false;
+    if (!await IosPipService.isSupported()) {
+      SmartDialog.showToast("设备不支持小窗播放");
+      return;
     }
-    danmakuController?.clear();
-    showControlsState.value = false;
 
     _iosPipTransitioning = true;
-    _savedIosHwdec = AppSettingsController.instance.customPlayerOutput.value
-        ? AppSettingsController.instance.videoHardwareDecoder.value
-        : 'auto';
-
-    IosPipService.setHandler(
-      onPipStarted: () {
-        Log.d("iOS PiP started");
-      },
-      onPipFailed: (error) {
-        Log.w("iOS PiP failed: $error");
-      },
-      onPipStopped: (restored, inBackground) {
-        _restoreIosVideoFromPip(
-          inBackground: inBackground,
-          restored: restored,
-        );
-      },
-      onSetPlaying: (playing) {
-        if (playing) {
-          player.play();
-        } else {
-          player.pause();
-        }
-      },
-    );
-
     try {
-      final handle = await player.handle;
-      final pp = player.platform as NativePlayer;
-      await pp.setProperty('vid', 'no');
-      await IosPipService.disposeMediaKitVideoOutput(handle);
-      _mediaKitVideoDisposed = true;
-      await pp.setProperty(
-        'hwdec',
-        AppSettingsController.instance.hardwareDecode.value
-            ? 'auto-copy'
-            : 'no',
-      );
-      final attached = await IosPipService.attachPip(
-        handle: handle,
-        width: width,
-        height: height,
-        isPlaying: player.state.playing,
-      );
-      if (!attached) {
-        await _restoreIosVideoFromPip(inBackground: false, restored: true);
+      if (!_iosPipPrepared) {
+        await prepareIosPipIfReady();
+      }
+      final handle = _iosPipHandle;
+      if (!_iosPipPrepared || handle == null) {
         SmartDialog.showToast("开启小窗播放失败");
         return;
       }
-      _iosPipAttached = true;
-      await pp.setProperty('vo', 'libmpv');
-      await pp.setProperty('vid', 'auto');
-      final started = await IosPipService.startPip();
+
+      danmakuStateBeforePIP = showDanmakuState.value;
+      if (AppSettingsController.instance.pipHideDanmu.value &&
+          danmakuStateBeforePIP) {
+        showDanmakuState.value = false;
+      }
+      danmakuController?.clear();
+      showControlsState.value = false;
+
+      _iosPipManualStart = true;
+      isIosPipStarting = true;
+      final started = await IosPipService.startPip(handle: handle);
       if (started) {
         isIosPipActive.value = true;
+        if (_iosPipManualStart) {
+          _iosPipManualStart = false;
+          onIosManualPipStarted();
+        }
       } else {
-        await _restoreIosVideoFromPip(inBackground: false, restored: true);
+        isIosPipStarting = false;
+        isIosPipActive.value = false;
+        _iosPipManualStart = false;
+        restoreDanmakuAfterPip();
         SmartDialog.showToast("开启小窗播放失败");
       }
     } catch (e) {
       Log.logPrint(e);
-      await _restoreIosVideoFromPip(inBackground: false, restored: true);
+      isIosPipStarting = false;
+      isIosPipActive.value = false;
+      _iosPipManualStart = false;
+      restoreDanmakuAfterPip();
       SmartDialog.showToast("开启小窗播放失败");
     } finally {
       _iosPipTransitioning = false;
-    }
-  }
-
-  Future<void> _restoreIosVideoFromPip({
-    required bool inBackground,
-    bool restored = true,
-  }) async {
-    if (_iosPipRestoring) {
-      return;
-    }
-    if (!_iosPipAttached && !isIosPipActive.value && !_mediaKitVideoDisposed) {
-      return;
-    }
-    _iosPipRestoring = true;
-    try {
-      isIosPipActive.value = false;
-      final pp = player.platform as NativePlayer;
-      if (_iosPipAttached) {
-        await pp.setProperty('vid', 'no');
-        await IosPipService.detachPip();
-        _iosPipAttached = false;
-      }
-      await pp.setProperty('hwdec', _savedIosHwdec);
-      if (inBackground && !restored) {
-        _pendingIosVideoReattach = true;
-        await player.pause();
-        return;
-      }
-      await _reattachMediaKitVideoOutput();
-    } catch (e) {
-      Log.logPrint(e);
-    } finally {
-      _iosPipRestoring = false;
-    }
-  }
-
-  Future<void> _reattachMediaKitVideoOutput() async {
-    final handle = await player.handle;
-    final pp = player.platform as NativePlayer;
-    if (_mediaKitVideoDisposed) {
-      final completer = Completer<void>();
-      final prevId = videoController.id.value;
-      void listener() {
-        if (videoController.id.value != null &&
-            videoController.id.value != prevId &&
-            !completer.isCompleted) {
-          completer.complete();
-        }
-      }
-
-      videoController.id.addListener(listener);
-      try {
-        await IosPipService.createMediaKitVideoOutput(
-          handle: handle,
-          enableHardwareAcceleration:
-              AppSettingsController.instance.hardwareDecode.value,
-        );
-        _mediaKitVideoDisposed = false;
-        await completer.future.timeout(
-          const Duration(seconds: 1),
-          onTimeout: () {},
-        );
-      } finally {
-        videoController.id.removeListener(listener);
-      }
-    }
-    final vo = AppSettingsController.instance.customPlayerOutput.value
-        ? AppSettingsController.instance.videoOutputDriver.value
-        : 'libmpv';
-    await pp.setProperty('vo', vo);
-    await pp.setProperty('vid', 'auto');
-    danmakuController?.clear();
-    showDanmakuState.value = danmakuStateBeforePIP;
-    _pendingIosVideoReattach = false;
-  }
-
-  /// 应用从后台回到前台时，若之前在后台关闭了 iOS 画中画，此处重建视频纹理
-  Future<void> reattachIosVideoIfNeeded() async {
-    if (!Platform.isIOS || !_pendingIosVideoReattach || _iosPipRestoring) {
-      return;
-    }
-    _iosPipRestoring = true;
-    try {
-      await _reattachMediaKitVideoOutput();
-      if (!player.state.playing &&
-          !AppSettingsController.instance.playerAutoPause.value) {
-        await player.play();
-      }
-    } catch (e) {
-      Log.logPrint(e);
-    } finally {
-      _iosPipRestoring = false;
     }
   }
 
@@ -739,21 +749,20 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
     if (!Platform.isIOS) {
       return;
     }
-    IosPipService.clearHandler();
-    if (_iosPipAttached || isIosPipActive.value) {
+    final handle = _iosPipHandle;
+    _iosPipHandle = null;
+    _iosPipPrepared = false;
+    _iosPipPreparing = false;
+    _iosPipManualStart = false;
+    isIosPipStarting = false;
+    isIosPipActive.value = false;
+    IosPipService.clearHandler(owner: this);
+    if (handle != null) {
       try {
-        final pp = player.platform as NativePlayer;
-        await pp.setProperty('vid', 'no');
+        await IosPipService.releasePip(handle: handle);
       } catch (e) {
         Log.logPrint(e);
       }
-      try {
-        await IosPipService.detachPip();
-      } catch (e) {
-        Log.logPrint(e);
-      }
-      _iosPipAttached = false;
-      isIosPipActive.value = false;
     }
   }
 }
@@ -980,8 +989,12 @@ class PlayerController extends BaseController
         WakelockPlus.enable();
         Log.d("Playing");
       }
-      if (Platform.isIOS && isIosPipActive.value) {
-        IosPipService.updatePlaybackState(event);
+      if (Platform.isIOS && _iosPipPrepared && _iosPipHandle != null) {
+        IosPipService.updatePlaybackState(
+          handle: _iosPipHandle!,
+          isPlaying: event,
+          autoStartOnBackground: _iosAutoStartPipOnBackground,
+        );
       }
     });
 
@@ -1025,11 +1038,8 @@ class PlayerController extends BaseController
         setLandscapeOrientation();
       }
     }
-    if (Platform.isIOS && isIosPipActive.value) {
-      IosPipService.updateAspectRatio(
-        width: width,
-        height: height,
-      );
+    if (Platform.isIOS) {
+      unawaited(prepareIosPipIfReady());
     }
   }
 
