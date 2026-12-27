@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:remixicon/remixicon.dart';
 import 'package:simple_live_app/app/app_style.dart';
+import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/models/db/follow_user.dart';
@@ -10,6 +11,7 @@ import 'package:simple_live_app/modules/follow_user/follow_user_controller.dart'
 import 'package:simple_live_app/routes/app_navigation.dart';
 import 'package:simple_live_app/services/follow_service.dart';
 import 'package:simple_live_app/widgets/filter_button.dart';
+import 'package:simple_live_app/widgets/follow_user_card.dart';
 import 'package:simple_live_app/widgets/follow_user_item.dart';
 import 'package:simple_live_app/widgets/page_grid_view.dart';
 
@@ -18,12 +20,25 @@ class FollowUserPage extends GetView<FollowUserController> {
 
   @override
   Widget build(BuildContext context) {
-    var count = MediaQuery.of(context).size.width ~/ 500;
-    if (count < 1) count = 1;
     return Scaffold(
       appBar: AppBar(
         title: const Text("关注用户"),
         actions: [
+          Obx(() {
+            final isCardLayout = AppSettingsController.instance.followCardLayout.value;
+            return IconButton(
+              tooltip: isCardLayout ? "切换为列表" : "切换为瀑布流",
+              icon: Icon(
+                isCardLayout
+                    ? Icons.view_list_rounded
+                    : Icons.grid_view_rounded,
+              ),
+              onPressed: () {
+                AppSettingsController.instance
+                    .setFollowCardLayout(!isCardLayout);
+              },
+            );
+          }),
           PopupMenuButton(
             itemBuilder: (context) {
               return const [
@@ -123,7 +138,7 @@ class FollowUserPage extends GetView<FollowUserController> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: AppStyle.edgeInsetsL8,
+            padding: AppStyle.edgeInsetsH12.copyWith(top: 4, bottom: 4),
             child: Row(
               children: [
                 Expanded(
@@ -148,30 +163,61 @@ class FollowUserPage extends GetView<FollowUserController> {
             ),
           ),
           Expanded(
-            child: PageGridView(
-              crossAxisSpacing: 12,
-              crossAxisCount: count,
-              pageController: controller,
-              firstRefresh: true,
-              showPCRefreshButton: false,
-              itemBuilder: (_, i) {
-                var item = controller.list[i];
-                var site = Sites.allSites[item.siteId]!;
-                return FollowUserItem(
-                  item: item,
-                  onRemove: () {
-                    controller.removeItem(item);
-                  },
-                  onTap: () {
-                    AppNavigator.toLiveRoomDetail(
-                        site: site, roomId: item.roomId);
-                  },
-                  onLongPress: () {
-                    setFollowTagDialog(item);
-                  },
-                );
-              },
-            ),
+            child: Obx(() {
+              final isCardLayout =
+                  AppSettingsController.instance.followCardLayout.value;
+              final width = MediaQuery.of(context).size.width;
+              var count = isCardLayout ? width ~/ 200 : width ~/ 500;
+              if (isCardLayout && count < 2) {
+                count = 2;
+              } else if (!isCardLayout && count < 1) {
+                count = 1;
+              }
+              return PageGridView(
+                padding: isCardLayout ? AppStyle.edgeInsetsA12 : null,
+                mainAxisSpacing: isCardLayout ? 12 : 0,
+                crossAxisSpacing: 12,
+                crossAxisCount: count,
+                pageController: controller,
+                firstRefresh: true,
+                showPCRefreshButton: false,
+                itemBuilder: (_, i) {
+                  var item = controller.list[i];
+                  var site = Sites.allSites[item.siteId]!;
+                  if (isCardLayout) {
+                    return FollowUserCard(
+                      item: item,
+                      onTap: () {
+                        AppNavigator.toLiveRoomDetail(
+                            site: site, roomId: item.roomId);
+                      },
+                      onLongPress: () {
+                        setFollowTagDialog(item);
+                      },
+                      onSetTag: () {
+                        setFollowTagDialog(item);
+                      },
+                      onRemove: () {
+                        controller.removeItem(item);
+                      },
+                    );
+                  }
+                  return FollowUserItem(
+                    item: item,
+                    onRemove: () {
+                      controller.removeItem(item);
+                    },
+                    onTap: () {
+                      AppNavigator.toLiveRoomDetail(
+                          site: site, roomId: item.roomId);
+                    },
+                    onLongPress: () {
+                      setFollowTagDialog(item);
+                    },
+                  );
+                },
+              );
+            }),
           ),
         ],
       ),

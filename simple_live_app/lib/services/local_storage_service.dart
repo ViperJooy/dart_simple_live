@@ -156,6 +156,9 @@ class LocalStorageService extends GetxService {
   /// 开启多线程更新关注
   static const String kUpdateFollowThreadCount = "UpdateFollowThreadCount";
 
+  /// 关注用户列表使用瀑布流卡片布局
+  static const String kFollowCardLayout = "FollowCardLayout";
+
   /// WebDAV_服务器地址
   static const String kWebDAVUri = "WebDAVUri";
 

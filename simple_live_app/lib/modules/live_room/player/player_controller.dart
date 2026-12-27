@@ -156,6 +156,9 @@ mixin PlayerStateMixin on PlayerMixin {
   /// 是否为竖屏直播间
   var isVertical = false.obs;
 
+  /// 视频宽高比（width / height）
+  var videoAspectRatio = (16 / 9).obs;
+
   Widget? danmakuView;
 
   var showQualites = false.obs;
@@ -306,6 +309,22 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
     await WakelockPlus.disable();
   }
 
+  bool get isTabletOrDesktop {
+    if (!(Platform.isAndroid || Platform.isIOS)) {
+      return true;
+    }
+    final context = Get.context;
+    if (context != null) {
+      return MediaQuery.of(context).size.shortestSide >= 600;
+    }
+    final views = WidgetsBinding.instance.platformDispatcher.views;
+    if (views.isNotEmpty) {
+      final view = views.first;
+      return (view.physicalSize.shortestSide / view.devicePixelRatio) >= 600;
+    }
+    return false;
+  }
+
   /// 进入全屏
   void enterFullScreen() {
     fullScreenState.value = true;
@@ -315,6 +334,9 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
       if (!isVertical.value) {
         //横屏
         setLandscapeOrientation();
+      } else if (!isTabletOrDesktop) {
+        //手机竖屏直播间保持竖屏全屏，平板不强行扭转方向
+        setVerticalFullScreenOrientation();
       }
     } else {
       windowManager.setFullScreen(true);
@@ -398,6 +420,17 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
       AutoOrientation.portraitAutoMode();
     } else {
       await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+    }
+  }
+
+  /// 手机竖屏直播间全屏锁定竖屏
+  Future setVerticalFullScreenOrientation() async {
+    if (await beforeIOS16()) {
+      AutoOrientation.portraitAutoMode();
+    } else {
+      await SystemChrome.setPreferredOrientations([
+        DeviceOrientation.portraitUp,
+      ]);
     }
   }
 
@@ -963,33 +996,41 @@ class PlayerController extends BaseController
     _widthSubscription = player.stream.width.listen((event) {
       Log.d(
           'width:$event  W:${(player.state.width)}  H:${(player.state.height)}');
-      isVertical.value =
-          (player.state.height ?? 9) > (player.state.width ?? 16);
-      if (Platform.isIOS &&
-          isIosPipActive.value &&
-          (player.state.width ?? 0) > 0 &&
-          (player.state.height ?? 0) > 0) {
-        IosPipService.updateAspectRatio(
-          width: player.state.width!,
-          height: player.state.height!,
-        );
-      }
+      _handleVideoSizeChanged();
     });
     _heightSubscription = player.stream.height.listen((event) {
       Log.d(
           'height:$event  W:${(player.state.width)}  H:${(player.state.height)}');
-      isVertical.value =
-          (player.state.height ?? 9) > (player.state.width ?? 16);
-      if (Platform.isIOS &&
-          isIosPipActive.value &&
-          (player.state.width ?? 0) > 0 &&
-          (player.state.height ?? 0) > 0) {
-        IosPipService.updateAspectRatio(
-          width: player.state.width!,
-          height: player.state.height!,
-        );
-      }
+      _handleVideoSizeChanged();
     });
+  }
+
+  void _handleVideoSizeChanged() {
+    final width = player.state.width ?? 0;
+    final height = player.state.height ?? 0;
+    if (width <= 0 || height <= 0) {
+      return;
+    }
+    videoAspectRatio.value = width / height;
+    final nextVertical = height > width;
+    final changed = isVertical.value != nextVertical;
+    isVertical.value = nextVertical;
+    if (changed &&
+        fullScreenState.value &&
+        !isTabletOrDesktop &&
+        (Platform.isAndroid || Platform.isIOS)) {
+      if (nextVertical) {
+        setVerticalFullScreenOrientation();
+      } else {
+        setLandscapeOrientation();
+      }
+    }
+    if (Platform.isIOS && isIosPipActive.value) {
+      IosPipService.updateAspectRatio(
+        width: width,
+        height: height,
+      );
+    }
   }
 
   void disposeStream() {

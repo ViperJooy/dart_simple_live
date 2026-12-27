@@ -39,10 +39,6 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     rxSite = pSite.obs;
     rxRoomId = pRoomId.obs;
     liveDanmaku = site.liveSite.getDanmaku();
-    // 抖音应该默认是竖屏的
-    if (site.id == "douyin") {
-      isVertical.value = true;
-    }
   }
 
   late Rx<Site> rxSite;
@@ -1256,6 +1252,10 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
 
     // 重新设置LiveDanmaku
     liveDanmaku = site.liveSite.getDanmaku();
+
+    // 重置方向和比例，避免切换房间时沿用上一个房间的竖屏状态
+    isVertical.value = false;
+    videoAspectRatio.value = 16 / 9;
 
     // 停止播放
     await player.stop();

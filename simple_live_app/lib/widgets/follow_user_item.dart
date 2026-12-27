@@ -148,7 +148,7 @@ class FollowUserItem extends StatelessWidget {
     }
   }
 
-  String formatLiveDuration(String? startTimeStampString) {
+  static String formatLiveDuration(String? startTimeStampString) {
     if (startTimeStampString == null ||
         startTimeStampString.isEmpty ||
         startTimeStampString == "0") {

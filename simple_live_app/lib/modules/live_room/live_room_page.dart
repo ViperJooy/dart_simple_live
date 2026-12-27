@@ -12,6 +12,7 @@ import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
+import 'package:simple_live_app/modules/live_room/live_room_layout.dart';
 import 'package:simple_live_app/modules/live_room/player/player_controls.dart';
 import 'package:simple_live_app/services/follow_service.dart';
 import 'package:simple_live_app/widgets/desktop_refresh_button.dart';
@@ -97,7 +98,7 @@ class LiveRoomPage extends GetView<LiveRoomController> {
             ),
           );
         } else {
-          return buildPageUI();
+          return buildPageUI(context);
         }
       },
     );
@@ -111,29 +112,41 @@ class LiveRoomPage extends GetView<LiveRoomController> {
     );
   }
 
-  Widget buildPageUI() {
-    return OrientationBuilder(
-      builder: (context, orientation) {
-        return Scaffold(
-          appBar: AppBar(
-            title: Obx(
-              () => Text(controller.detail.value?.title ?? "直播间"),
-            ),
-            actions: buildAppbarActions(context),
-          ),
-          body: orientation == Orientation.portrait
-              ? buildPhoneUI(context)
-              : buildTabletUI(context),
-        );
-      },
+  Widget buildPageUI(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Obx(
+          () => Text(controller.detail.value?.title ?? "直播间"),
+        ),
+        actions: buildAppbarActions(context),
+      ),
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          return Obx(() {
+            final layout = computeLiveRoomLayout(
+              width: constraints.maxWidth,
+              height: constraints.maxHeight,
+              isVertical: controller.isVertical.value,
+              videoAspectRatio: controller.videoAspectRatio.value,
+            );
+            return layout.useSideBySide
+                ? buildTabletUI(context, layout)
+                : buildPhoneUI(context, layout);
+          });
+        },
+      ),
     );
   }
 
-  Widget buildPhoneUI(BuildContext context) {
+  Widget buildPhoneUI(BuildContext context, LiveRoomLayoutSpec layout) {
     return Column(
       children: [
-        AspectRatio(
-          aspectRatio: 16 / 9,
+        AnimatedContainer(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          width: double.infinity,
+          height: layout.stackedPlayerHeight,
+          color: Colors.black,
           child: buildMediaPlayer(),
         ),
         buildUserProfile(context),
@@ -143,7 +156,7 @@ class LiveRoomPage extends GetView<LiveRoomController> {
     );
   }
 
-  Widget buildTabletUI(BuildContext context) {
+  Widget buildTabletUI(BuildContext context, LiveRoomLayoutSpec layout) {
     return Column(
       children: [
         Expanded(
@@ -152,8 +165,10 @@ class LiveRoomPage extends GetView<LiveRoomController> {
               Expanded(
                 child: buildMediaPlayer(),
               ),
-              SizedBox(
-                width: 300,
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                width: layout.sideBySideChatWidth,
                 child: Column(
                   children: [
                     buildUserProfile(context),

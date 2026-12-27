@@ -118,6 +118,9 @@ class AppSettingsController extends GetxController {
       Log.initWriter();
     }
 
+    followCardLayout.value = LocalStorageService.instance
+        .getValue(LocalStorageService.kFollowCardLayout, true);
+
     customPlayerOutput.value = LocalStorageService.instance
         .getValue(LocalStorageService.kCustomPlayerOutput, false);
 
@@ -536,6 +539,13 @@ class AppSettingsController extends GetxController {
     updateFollowThreadCount.value = e;
     LocalStorageService.instance
         .setValue(LocalStorageService.kUpdateFollowThreadCount, e);
+  }
+
+  var followCardLayout = true.obs;
+  void setFollowCardLayout(bool e) {
+    followCardLayout.value = e;
+    LocalStorageService.instance
+        .setValue(LocalStorageService.kFollowCardLayout, e);
   }
 
   var playerForceHttps = false.obs;
