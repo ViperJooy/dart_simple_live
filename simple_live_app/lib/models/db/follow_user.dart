@@ -41,8 +41,19 @@ class FollowUser {
   /// 0=未知(加载中) 1=未开播 2=直播中
   Rx<int> liveStatus = 0.obs;
 
-  /// 开播时间戳
-  String? liveStartTime;
+  /// 开播时间戳（运行时获取，不持久化）
+  final RxnString liveStartTimeRx = RxnString();
+  String? get liveStartTime => liveStartTimeRx.value;
+  set liveStartTime(String? value) => liveStartTimeRx.value = value;
+
+  /// 直播间封面（运行时获取，不持久化）
+  final Rx<String> cover = "".obs;
+
+  /// 直播间标题（运行时获取，不持久化）
+  final Rx<String> title = "".obs;
+
+  /// 在线人数/人气（运行时获取，不持久化）
+  final Rx<int> online = 0.obs;
 
   factory FollowUser.fromJson(Map<String, dynamic> json) => FollowUser(
         id: json['id'],

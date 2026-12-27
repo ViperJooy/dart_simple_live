@@ -229,16 +229,29 @@ class FollowService extends GetxService {
       var isLiving = await site.liveSite.getLiveStatus(roomId: item.roomId);
       item.liveStatus.value = isLiving ? 2 : 1;
       if (item.liveStatus.value == 2) {
-        // 只有正在直播时才查详细信息
-        var detail = await site.liveSite.getRoomDetail(roomId: item.roomId);
-        item.liveStartTime = detail.showTime;
+        try {
+          // 只有正在直播时才查详细信息
+          var detail = await site.liveSite.getRoomDetail(roomId: item.roomId);
+          item.liveStartTime = detail.showTime;
+          item.cover.value = detail.cover;
+          item.title.value = detail.title;
+          item.online.value = detail.online;
+        } catch (e) {
+          Log.logPrint(e);
+        }
       } else {
         item.liveStartTime = null;
+        item.cover.value = "";
+        item.title.value = "";
+        item.online.value = 0;
       }
     } catch (e) {
       Log.logPrint(e);
       item.liveStatus.value = 0;
       item.liveStartTime = null;
+      item.cover.value = "";
+      item.title.value = "";
+      item.online.value = 0;
     } finally {
       updatedCount++;
       if (updatedCount >= followList.length) {

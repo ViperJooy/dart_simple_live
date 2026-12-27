@@ -312,14 +312,16 @@ class MyApp extends StatelessWidget {
           builder: (context, child) {
             if (isZeekr) return ZeekrViewport(child: child!);
 
-            // Fix for HyperOS windowed-mode Flutter bug:
+            // Fix for HyperOS windowed-mode Flutter bug (Android only):
             // - Values > 50 indicate the bug (windowed mode on HyperOS)
             // - Values == 0 are valid for fullscreen/immersive mode and must NOT be treated as abnormal
+            // - iOS 灵动岛/刘海的 viewPadding.top 本身就 > 50，不能套用此兜底，否则顶部安全区被压扁
             const fallbackPadding = EdgeInsets.only(top: 25, bottom: 35);
             const maxNormalPadding = 50.0;
 
             final mediaQueryData = MediaQuery.of(context);
-            final hasAbnormalPadding = mediaQueryData.viewPadding.top > maxNormalPadding;
+            final hasAbnormalPadding = Platform.isAndroid &&
+                mediaQueryData.viewPadding.top > maxNormalPadding;
 
             final fixedMediaQueryData = hasAbnormalPadding
                 ? mediaQueryData.copyWith(

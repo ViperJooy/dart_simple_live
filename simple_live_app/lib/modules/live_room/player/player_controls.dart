@@ -187,7 +187,7 @@ Widget buildFullControls(
                     ),
                   ),
                   Visibility(
-                    visible: Platform.isAndroid,
+                    visible: Platform.isAndroid || Platform.isIOS,
                     child: IconButton(
                       onPressed: () {
                         controller.enablePIP();
@@ -431,8 +431,11 @@ Widget buildControls(
   LiveRoomController controller,
 ) {
   GlobalKey volumeButtonkey = GlobalKey();
-  return Stack(
-    children: [
+  return LayoutBuilder(
+    builder: (context, constraints) {
+      final compactBar = isPortrait || constraints.maxWidth < 520;
+      return Stack(
+        children: [
       Container(),
       buildDanmuView(videoState, controller),
 
@@ -570,7 +573,7 @@ Widget buildControls(
                   ),
                 ),
                 Offstage(
-                  offstage: isPortrait,
+                  offstage: compactBar,
                   child: TextButton(
                     onPressed: () {
                       controller.showQualitySheet();
@@ -585,7 +588,7 @@ Widget buildControls(
                   ),
                 ),
                 Offstage(
-                  offstage: isPortrait,
+                  offstage: compactBar,
                   child: TextButton(
                     onPressed: () {
                       controller.showPlayUrlsSheet();
@@ -596,17 +599,18 @@ Widget buildControls(
                     ),
                   ),
                 ),
-                Visibility(
-                  visible: !Platform.isAndroid && !Platform.isIOS,
-                  child: IconButton(
-                    onPressed: () {
+                IconButton(
+                  onPressed: () {
+                    if (Platform.isAndroid || Platform.isIOS) {
+                      controller.enablePIP();
+                    } else {
                       controller.enterSmallWindow();
-                    },
-                    icon: const Icon(
-                      Icons.picture_in_picture,
-                      color: Colors.white,
-                      size: 24,
-                    ),
+                    }
+                  },
+                  icon: const Icon(
+                    Icons.picture_in_picture,
+                    color: Colors.white,
+                    size: 24,
                   ),
                 ),
                 IconButton(
@@ -641,8 +645,22 @@ Widget buildControls(
           ),
         ),
       ),
-    ],
+        ],
+      );
+    },
   );
+}
+
+bool _shouldUseBottomSheet(LiveRoomController controller) {
+  if (!controller.isVertical.value) {
+    return false;
+  }
+  final context = Get.context;
+  if (context == null) {
+    return true;
+  }
+  final size = MediaQuery.of(context).size;
+  return size.width < 600 || size.width < size.height;
 }
 
 Widget buildDanmuView(VideoState videoState, LiveRoomController controller) {
@@ -681,7 +699,7 @@ Widget buildDanmuView(VideoState videoState, LiveRoomController controller) {
 }
 
 void showLinesInfo(LiveRoomController controller) {
-  if (controller.isVertical.value) {
+  if (_shouldUseBottomSheet(controller)) {
     controller.showPlayUrlsSheet();
     return;
   }
@@ -733,7 +751,7 @@ void showLinesInfo(LiveRoomController controller) {
 }
 
 void showQualitesInfo(LiveRoomController controller) {
-  if (controller.isVertical.value) {
+  if (_shouldUseBottomSheet(controller)) {
     controller.showQualitySheet();
     return;
   }
@@ -764,7 +782,7 @@ void showQualitesInfo(LiveRoomController controller) {
 }
 
 void showDanmakuSettings(LiveRoomController controller) {
-  if (controller.isVertical.value) {
+  if (_shouldUseBottomSheet(controller)) {
     controller.showDanmuSettingsSheet();
     return;
   }
@@ -784,7 +802,7 @@ void showDanmakuSettings(LiveRoomController controller) {
 }
 
 void showPlayerSettings(LiveRoomController controller) {
-  if (controller.isVertical.value) {
+  if (_shouldUseBottomSheet(controller)) {
     controller.showPlayerSettingsSheet();
     return;
   }
@@ -847,7 +865,7 @@ void showPlayerSettings(LiveRoomController controller) {
 }
 
 void showFollowUser(LiveRoomController controller) {
-  if (controller.isVertical.value) {
+  if (_shouldUseBottomSheet(controller)) {
     controller.showFollowUserSheet();
     return;
   }

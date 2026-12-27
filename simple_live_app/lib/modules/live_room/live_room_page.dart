@@ -12,6 +12,7 @@ import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
+import 'package:simple_live_app/modules/live_room/live_room_layout.dart';
 import 'package:simple_live_app/modules/live_room/player/player_controls.dart';
 import 'package:simple_live_app/services/follow_service.dart';
 import 'package:simple_live_app/widgets/desktop_refresh_button.dart';
@@ -97,7 +98,7 @@ class LiveRoomPage extends GetView<LiveRoomController> {
             ),
           );
         } else {
-          return buildPageUI();
+          return buildPageUI(context);
         }
       },
     );
@@ -111,29 +112,41 @@ class LiveRoomPage extends GetView<LiveRoomController> {
     );
   }
 
-  Widget buildPageUI() {
-    return OrientationBuilder(
-      builder: (context, orientation) {
-        return Scaffold(
-          appBar: AppBar(
-            title: Obx(
-              () => Text(controller.detail.value?.title ?? "直播间"),
-            ),
-            actions: buildAppbarActions(context),
-          ),
-          body: orientation == Orientation.portrait
-              ? buildPhoneUI(context)
-              : buildTabletUI(context),
-        );
-      },
+  Widget buildPageUI(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Obx(
+          () => Text(controller.detail.value?.title ?? "直播间"),
+        ),
+        actions: buildAppbarActions(context),
+      ),
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          return Obx(() {
+            final layout = computeLiveRoomLayout(
+              width: constraints.maxWidth,
+              height: constraints.maxHeight,
+              isVertical: controller.isVertical.value,
+              videoAspectRatio: controller.videoAspectRatio.value,
+            );
+            return layout.useSideBySide
+                ? buildTabletUI(context, layout)
+                : buildPhoneUI(context, layout);
+          });
+        },
+      ),
     );
   }
 
-  Widget buildPhoneUI(BuildContext context) {
+  Widget buildPhoneUI(BuildContext context, LiveRoomLayoutSpec layout) {
     return Column(
       children: [
-        AspectRatio(
-          aspectRatio: 16 / 9,
+        AnimatedContainer(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          width: double.infinity,
+          height: layout.stackedPlayerHeight,
+          color: Colors.black,
           child: buildMediaPlayer(),
         ),
         buildUserProfile(context),
@@ -143,7 +156,7 @@ class LiveRoomPage extends GetView<LiveRoomController> {
     );
   }
 
-  Widget buildTabletUI(BuildContext context) {
+  Widget buildTabletUI(BuildContext context, LiveRoomLayoutSpec layout) {
     return Column(
       children: [
         Expanded(
@@ -152,8 +165,10 @@ class LiveRoomPage extends GetView<LiveRoomController> {
               Expanded(
                 child: buildMediaPlayer(),
               ),
-              SizedBox(
-                width: 300,
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                width: layout.sideBySideChatWidth,
                 child: Column(
                   children: [
                     buildUserProfile(context),
@@ -256,21 +271,23 @@ class LiveRoomPage extends GetView<LiveRoomController> {
     }
     return Stack(
       children: [
-        Video(
-          key: controller.globalPlayerKey,
-          controller: controller.videoController,
-          pauseUponEnteringBackgroundMode:
-              AppSettingsController.instance.playerAutoPause.value,
-          resumeUponEnteringForegroundMode:
-              AppSettingsController.instance.playerAutoPause.value,
-          controls: (state) {
-            return playerControls(state, controller);
-          },
-          aspectRatio: aspectRatio,
-          fit: boxFit,
-          // 自己实现
-          wakelock: false,
-        ),
+        Obx(() {
+          final autoPause = !controller.isIosPipActive.value &&
+              AppSettingsController.instance.playerAutoPause.value;
+          return Video(
+            key: controller.globalPlayerKey,
+            controller: controller.videoController,
+            pauseUponEnteringBackgroundMode: autoPause,
+            resumeUponEnteringForegroundMode: autoPause,
+            controls: (state) {
+              return playerControls(state, controller);
+            },
+            aspectRatio: aspectRatio,
+            fit: boxFit,
+            // 自己实现
+            wakelock: false,
+          );
+        }),
         Obx(
           () => Visibility(
             visible: !controller.liveStatus.value,
@@ -781,19 +798,20 @@ class LiveRoomPage extends GetView<LiveRoomController> {
   }
 
   void showMore() {
-    showModalBottomSheet(
+    Utils.showSafeModalBottomSheet(
       context: Get.context!,
       constraints: const BoxConstraints(
         maxWidth: 600,
       ),
       isScrollControlled: true,
-      builder: (_) => Container(
-        padding: EdgeInsets.only(
-          bottom: AppStyle.bottomBarHeight,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
+      builder: (_) => SingleChildScrollView(
+        child: Container(
+          padding: EdgeInsets.only(
+            bottom: AppStyle.bottomBarHeight,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
             ListTile(
               leading: const Icon(Icons.refresh),
               title: const Text("刷新"),
@@ -838,7 +856,7 @@ class LiveRoomPage extends GetView<LiveRoomController> {
               },
             ),
             Visibility(
-              visible: Platform.isAndroid,
+              visible: Platform.isAndroid || Platform.isIOS,
               child: ListTile(
                 leading: const Icon(Icons.picture_in_picture),
                 title: const Text("小窗播放"),
@@ -896,6 +914,7 @@ class LiveRoomPage extends GetView<LiveRoomController> {
             ),
           ],
         ),
+      ),
       ),
     );
   }

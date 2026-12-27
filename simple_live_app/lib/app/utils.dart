@@ -115,6 +115,7 @@ class Utils {
     double width = 320,
     bool useSystem = false,
   }) {
+    final openedAt = DateTime.now();
     SmartDialog.show(
       alignment: Alignment.topRight,
       animationBuilder: (controller, child, animationParam) {
@@ -129,6 +130,17 @@ class Utils {
       },
       useSystem: useSystem,
       maskColor: Colors.transparent,
+      clickMaskDismiss: !Platform.isIOS,
+      onMask: Platform.isIOS
+          ? () {
+              if (DateTime.now().difference(openedAt) <
+                  const Duration(milliseconds: 450)) {
+                return;
+              }
+              SmartDialog.dismiss(status: SmartStatus.allCustom)
+                  .then((_) => onDismiss?.call());
+            }
+          : null,
       animationTime: const Duration(milliseconds: 200),
       builder: (context) => Container(
         width: width + MediaQuery.of(context).padding.right,
@@ -182,12 +194,56 @@ class Utils {
     SmartDialog.dismiss(status: SmartStatus.allCustom);
   }
 
+  /// 安全的底部弹窗：在 iOS/iPadOS 上规避顶部按钮点击触发的幽灵穿透事件
+  /// （Flutter #177992：iPadOS 26.1+ 弹出 ModalBottomSheet 后立刻误触遮罩导致秒关）。
+  static Future<T?> showSafeModalBottomSheet<T>({
+    required BuildContext context,
+    required WidgetBuilder builder,
+    BoxConstraints? constraints,
+    ShapeBorder? shape,
+    bool isScrollControlled = false,
+    Duration iosDismissGuard = const Duration(milliseconds: 450),
+    @visibleForTesting bool? enableDismissGuard,
+  }) {
+    if (!(enableDismissGuard ?? Platform.isIOS)) {
+      return showModalBottomSheet<T>(
+        context: context,
+        constraints: constraints,
+        shape: shape,
+        isScrollControlled: isScrollControlled,
+        builder: builder,
+      );
+    }
+    final openedAt = DateTime.now();
+    return showModalBottomSheet<T>(
+      context: context,
+      constraints: constraints,
+      shape: shape,
+      isScrollControlled: isScrollControlled,
+      isDismissible: false,
+      builder: (sheetContext) {
+        return TapRegion(
+          onTapOutside: (_) {
+            if (DateTime.now().difference(openedAt) < iosDismissGuard) {
+              return;
+            }
+            if (ModalRoute.of(sheetContext)?.isCurrent == true &&
+                Navigator.of(sheetContext).canPop()) {
+              Navigator.of(sheetContext).pop();
+            }
+          },
+          child: builder(sheetContext),
+        );
+      },
+    );
+  }
+
   static Future showBottomSheet({
     required String title,
     required Widget child,
     double maxWidth = 600,
   }) async {
-    var result = await showModalBottomSheet(
+    var result = await showSafeModalBottomSheet(
       context: Get.context!,
       constraints: BoxConstraints(
         maxWidth: maxWidth,
