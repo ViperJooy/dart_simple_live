@@ -30,12 +30,14 @@ class BiliBiliSite implements LiveSite {
   LiveDanmaku getDanmaku() => BiliBiliDanmaku();
 
   static const String kDefaultUserAgent =
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 Edg/126.0.0.0";
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
   static const String kDefaultReferer = "https://live.bilibili.com/";
 
   String buvid3 = "";
   String buvid4 = "";
   String accessId = "";
+  ({String roomId, int qn, List<String> urls, DateTime fetchedAt})?
+      _prefetchedPlayUrls;
   Future<Map<String, String>> getHeader() async {
     if (buvid3.isEmpty) {
       var buvidInfo = await getBuvid();
@@ -121,10 +123,142 @@ class BiliBiliSite implements LiveSite {
     return LiveCategoryResult(hasMore: hasMore, items: items);
   }
 
+  /// 提取 `getRoomPlayInfo` 中实际可用的清晰度列表（仅保留 `current_qn` 及其以下档位，跳过 DRM 项）。
+  static List<LivePlayQuality> extractQualities(Map data) {
+    final playurl = data['playurl_info']?['playurl'];
+    if (playurl is! Map) return [];
+    final qualitiesMap = <int, String>{};
+    for (final item in (playurl['g_qn_desc'] as List? ?? const [])) {
+      if (item is! Map) continue;
+      final qn = int.tryParse(item['qn']?.toString() ?? '') ?? 0;
+      if (qn > 0) {
+        qualitiesMap[qn] = item['desc']?.toString() ?? '未知清晰度';
+      }
+    }
+
+    int? selectedCurrentQn;
+    final tiers = <int>{};
+    final fallbackTiers = <int>{};
+    for (final streamItem in (playurl['stream'] as List? ?? const [])) {
+      if (streamItem is! Map) continue;
+      for (final formatItem in (streamItem['format'] as List? ?? const [])) {
+        if (formatItem is! Map) continue;
+        for (final codecItem in (formatItem['codec'] as List? ?? const [])) {
+          if (codecItem is! Map) continue;
+          if (codecItem['drm'] == true || codecItem['drm'] == 1) continue;
+          final currentQn =
+              int.tryParse(codecItem['current_qn']?.toString() ?? '');
+          final urlInfo = codecItem['url_info'];
+          final acceptQn = codecItem['accept_qn'];
+          if (acceptQn is List) {
+            for (final q in acceptQn) {
+              final qn = int.tryParse(q.toString());
+              if (qn != null && qn > 0) fallbackTiers.add(qn);
+            }
+          }
+          if (currentQn == null ||
+              currentQn <= 0 ||
+              urlInfo is! List ||
+              urlInfo.isEmpty) {
+            continue;
+          }
+          selectedCurrentQn ??= currentQn;
+          if (currentQn == selectedCurrentQn) {
+            tiers.add(currentQn);
+            if (acceptQn is List) {
+              for (final q in acceptQn) {
+                final qn = int.tryParse(q.toString());
+                if (qn != null && qn > 0 && qn <= currentQn) {
+                  tiers.add(qn);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    final resultTiers = tiers.isNotEmpty
+        ? (tiers.toList()..sort((a, b) => b.compareTo(a)))
+        : (fallbackTiers.toList()..sort((a, b) => b.compareTo(a)));
+    return [
+      for (final qn in resultTiers)
+        LivePlayQuality(
+          quality: qualitiesMap[qn] ?? '清晰度 $qn',
+          data: qn,
+        ),
+    ];
+  }
+
+  static int _codecRank(String? name) {
+    final lower = name?.toLowerCase() ?? '';
+    if (lower == 'h264' || lower == 'avc' || lower == 'avc1') return 0;
+    if (lower == 'hevc' || lower == 'h265' || lower == 'hvc1' || lower == 'hev1') {
+      return 1;
+    }
+    return 2;
+  }
+
+  /// 提取播放线路并按 `(isMcdn, isHls, codecRank)` 三元组稳定排序去重。
+  static List<String> extractPlayUrls(Map data) {
+    final streamList = data['playurl_info']?['playurl']?['stream'];
+    if (streamList is! List) return [];
+    final candidates = <({bool mcdn, bool hls, int codec, String url})>[];
+    for (final streamItem in streamList) {
+      if (streamItem is! Map) continue;
+      final isHls = streamItem['protocol_name'] == 'http_hls';
+      for (final formatItem in (streamItem['format'] as List? ?? const [])) {
+        if (formatItem is! Map) continue;
+        final formatName = formatItem['format_name']?.toString() ?? '';
+        if (isHls && formatName != 'ts' && formatName != 'fmp4') continue;
+        if (!isHls && formatName != 'flv') continue;
+        for (final codecItem in (formatItem['codec'] as List? ?? const [])) {
+          if (codecItem is! Map) continue;
+          if (codecItem['drm'] == true || codecItem['drm'] == 1) continue;
+          final codecRank = _codecRank(codecItem['codec_name']?.toString());
+          final baseUrl = codecItem['base_url']?.toString() ?? '';
+          for (final urlItem in (codecItem['url_info'] as List? ?? const [])) {
+            if (urlItem is! Map) continue;
+            final host = urlItem['host']?.toString() ?? '';
+            final extra = urlItem['extra']?.toString() ?? '';
+            final fullUrl = '$host$baseUrl$extra';
+            if (fullUrl.isEmpty) continue;
+            candidates.add((
+              mcdn: host.contains('mcdn'),
+              hls: isHls,
+              codec: codecRank,
+              url: fullUrl,
+            ));
+          }
+        }
+      }
+    }
+
+    // 稳定排序：非 mcdn → FLV → AVC 优先
+    final indexed = candidates.indexed.toList()
+      ..sort((a, b) {
+        final ca = a.$2;
+        final cb = b.$2;
+        if (ca.mcdn != cb.mcdn) return ca.mcdn ? 1 : -1;
+        if (ca.hls != cb.hls) return ca.hls ? 1 : -1;
+        if (ca.codec != cb.codec) return ca.codec.compareTo(cb.codec);
+        return a.$1.compareTo(b.$1);
+      });
+
+    final urls = <String>[];
+    final seen = <String>{};
+    for (final entry in indexed) {
+      if (seen.add(entry.$2.url)) {
+        urls.add(entry.$2.url);
+      }
+    }
+    return urls;
+  }
+
   @override
   Future<List<LivePlayQuality>> getPlayQualites(
       {required LiveRoomDetail detail}) async {
-    List<LivePlayQuality> qualities = [];
+    _prefetchedPlayUrls = null;
     var result = await HttpClient.instance.getJson(
       "https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo",
       queryParameters: {
@@ -133,22 +267,24 @@ class BiliBiliSite implements LiveSite {
         "format": "0,1,2",
         "codec": "0,1",
         "platform": "web",
+        "qn": 10000,
       },
       header: await getHeader(),
     );
-    var qualitiesMap = <int, String>{};
-    for (var item in result["data"]["playurl_info"]["playurl"]["g_qn_desc"]) {
-      qualitiesMap[int.tryParse(item["qn"].toString()) ?? 0] =
-          item["desc"].toString();
-    }
-
-    for (var item in result["data"]["playurl_info"]["playurl"]["stream"][0]
-        ["format"][0]["codec"][0]["accept_qn"]) {
-      var qualityItem = LivePlayQuality(
-        quality: qualitiesMap[item] ?? "未知清晰度",
-        data: item,
-      );
-      qualities.add(qualityItem);
+    final data = result["data"];
+    if (data is! Map) return [];
+    final qualities = extractQualities(data);
+    if (qualities.isNotEmpty) {
+      final firstQn = qualities.first.data as int;
+      final urls = extractPlayUrls(data);
+      if (urls.isNotEmpty) {
+        _prefetchedPlayUrls = (
+          roomId: detail.roomId,
+          qn: firstQn,
+          urls: urls,
+          fetchedAt: DateTime.now(),
+        );
+      }
     }
     return qualities;
   }
@@ -157,49 +293,41 @@ class BiliBiliSite implements LiveSite {
   Future<LivePlayUrl> getPlayUrls(
       {required LiveRoomDetail detail,
       required LivePlayQuality quality}) async {
-    List<String> urls = [];
+    final prefetched = _prefetchedPlayUrls;
+    if (prefetched != null &&
+        prefetched.roomId == detail.roomId &&
+        prefetched.qn == quality.data &&
+        DateTime.now().difference(prefetched.fetchedAt) <=
+            const Duration(seconds: 3)) {
+      _prefetchedPlayUrls = null;
+      return LivePlayUrl(
+        urls: List<String>.from(prefetched.urls),
+        headers: {
+          "referer": "https://live.bilibili.com",
+          "user-agent": kDefaultUserAgent,
+        },
+      );
+    }
+    _prefetchedPlayUrls = null;
     var result = await HttpClient.instance.getJson(
       "https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo",
       queryParameters: {
         "room_id": detail.roomId,
         "protocol": "0,1",
-        "format": "0,2",
-        "codec": "0",
+        "format": "0,1,2",
+        "codec": "0,1",
         "platform": "web",
         "qn": quality.data,
       },
       header: await getHeader(),
     );
-    var streamList = result["data"]["playurl_info"]["playurl"]["stream"];
-    for (var streamItem in streamList) {
-      var formatList = streamItem["format"];
-      for (var formatItem in formatList) {
-        var codecList = formatItem["codec"];
-        for (var codecItem in codecList) {
-          var urlList = codecItem["url_info"];
-          var baseUrl = codecItem["base_url"].toString();
-          for (var urlItem in urlList) {
-            urls.add(
-              "${urlItem["host"]}$baseUrl${urlItem["extra"]}",
-            );
-          }
-        }
-      }
-    }
-    // 对链接进行排序，包含mcdn的在后
-    urls.sort((a, b) {
-      if (a.contains("mcdn")) {
-        return 1;
-      } else {
-        return -1;
-      }
-    });
+    final data = result["data"];
+    final urls = data is Map ? extractPlayUrls(data) : <String>[];
     return LivePlayUrl(
       urls: urls,
       headers: {
         "referer": "https://live.bilibili.com",
-        "user-agent":
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36 Edg/115.0.1901.188"
+        "user-agent": kDefaultUserAgent,
       },
     );
   }

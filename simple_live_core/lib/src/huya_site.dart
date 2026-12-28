@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:simple_live_core/simple_live_core.dart';
+import 'package:simple_live_core/src/common/core_error.dart';
 import 'package:simple_live_core/src/common/http_client.dart';
 import 'package:crypto/crypto.dart';
 import 'package:simple_live_core/src/model/tars/get_cdn_token_ex_req.dart';
@@ -11,6 +12,10 @@ import 'package:tars_dart/tars/net/base_tars_http.dart';
 
 class HuyaSite implements LiveSite {
   static const baseUrl = "https://m.huya.com/";
+  static const webBaseUrl = "https://www.huya.com/";
+  static const String kWebUserAgent =
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+      "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
   final String kUserAgent =
       "Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.4430.91 Mobile Safari/537.36 Edg/117.0.0.0";
 
@@ -203,6 +208,221 @@ class HuyaSite implements LiveSite {
     return playUserAgent ?? HYSDK_UA;
   }
 
+  /// 按 CDN 类型排序：HS (0) -> TX (1) -> 其他 (2) -> AL (3)
+  static int cdnPriority(String cdnType) {
+    switch (cdnType.toUpperCase()) {
+      case 'HS':
+        return 0;
+      case 'TX':
+        return 1;
+      case 'AL':
+        return 3;
+      default:
+        return 2;
+    }
+  }
+
+  /// 从文本指定位置提取一个平衡的 JSON 对象（跳过字符串字面量内的括号与转义）。
+  static Map<String, dynamic>? extractJsonObject(String source, int startIndex) {
+    var i = startIndex;
+    while (i < source.length) {
+      final c = source.codeUnitAt(i);
+      if (c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D) {
+        i++;
+      } else {
+        break;
+      }
+    }
+    if (i >= source.length || source.codeUnitAt(i) != 0x7B /* { */) {
+      return null;
+    }
+    var depth = 0;
+    var inString = false;
+    var escaped = false;
+    final start = i;
+    while (i < source.length) {
+      final c = source.codeUnitAt(i);
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (c == 0x5C /* \ */) {
+          escaped = true;
+        } else if (c == 0x22 /* " */) {
+          inString = false;
+        }
+      } else {
+        if (c == 0x22 /* " */) {
+          inString = true;
+        } else if (c == 0x7B /* { */) {
+          depth++;
+        } else if (c == 0x7D /* } */) {
+          depth--;
+          if (depth == 0) {
+            try {
+              final decoded = json.decode(source.substring(start, i + 1));
+              if (decoded is Map<String, dynamic>) return decoded;
+              if (decoded is Map) return Map<String, dynamic>.from(decoded);
+            } catch (_) {}
+            return null;
+          }
+        }
+      }
+      i++;
+    }
+    return null;
+  }
+
+  /// 从虎牙 PC 网页 HTML 中提取 `var <marker> = {...}` 对应的 JSON 对象。
+  static Map<String, dynamic>? extractJsVarObject(String doc, String marker) {
+    final idx = doc.indexOf(marker);
+    if (idx < 0) return null;
+    var pos = idx + marker.length;
+    while (pos < doc.length) {
+      final c = doc.codeUnitAt(pos);
+      if (c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D) {
+        pos++;
+      } else {
+        break;
+      }
+    }
+    if (pos >= doc.length || doc.codeUnitAt(pos) != 0x3D /* = */) {
+      return null;
+    }
+    return extractJsonObject(doc, pos + 1);
+  }
+
+  /// 从虎牙 PC 网页 HTML 中提取 `var hyPlayerConfig = { ... stream: {...} }` 中的 stream 对象。
+  static Map<String, dynamic>? extractPlayerStreamObject(String doc) {
+    final cfgIdx = doc.indexOf('var hyPlayerConfig');
+    if (cfgIdx < 0) return null;
+    final streamIdx = doc.indexOf('stream:', cfgIdx);
+    if (streamIdx < 0) return null;
+    return extractJsonObject(doc, streamIdx + 'stream:'.length);
+  }
+
+  /// 从 `vMultiStreamInfo` 提取清晰度：先过滤 `iCodecType != 0` 和 HDR，再按码率去重。
+  static List<HuyaBitRateModel> extractBitRatesFromWeb(Map stream) {
+    final raw = stream['vMultiStreamInfo'];
+    if (raw is! List) return [];
+    final result = <HuyaBitRateModel>[];
+    final seen = <int>{};
+    for (final entry in raw.take(32)) {
+      if (entry is! Map) continue;
+      final codecType = int.tryParse(entry['iCodecType']?.toString() ?? '');
+      if (codecType != 0) continue;
+      final name = entry['sDisplayName']?.toString().trim() ?? '';
+      if (name.isEmpty || name.toUpperCase().contains('HDR')) continue;
+      final bitRate = int.tryParse(entry['iBitRate']?.toString() ?? '');
+      if (bitRate == null || bitRate < 0 || bitRate > 0x7FFFFFFF) continue;
+      if (seen.add(bitRate)) {
+        result.add(HuyaBitRateModel(bitRate: bitRate, name: name));
+      }
+    }
+    return result;
+  }
+
+  /// 从 `gameStreamInfoList` 提取有效 FLV 线路并按 HS -> TX -> 其他 -> AL 排序。
+  static List<HuyaLineModel> extractLinesFromWeb(Map stream) {
+    final dataList = stream['data'];
+    if (dataList is! List || dataList.isEmpty || dataList.first is! Map) {
+      return [];
+    }
+    final rawLines = dataList.first['gameStreamInfoList'];
+    if (rawLines is! List) return [];
+    final lines = <HuyaLineModel>[];
+    for (final item in rawLines.take(16)) {
+      if (item is! Map) continue;
+      final flvUrl = item['sFlvUrl']?.toString() ?? '';
+      final flvSuffix = item['sFlvUrlSuffix']?.toString() ?? 'flv';
+      if (flvUrl.isEmpty || flvSuffix != 'flv') continue;
+      final flvAntiCode = item['sFlvAntiCode']?.toString() ?? '';
+      final streamName = item['sStreamName']?.toString() ?? '';
+      if (flvAntiCode.isEmpty || streamName.isEmpty) continue;
+      final channelId = int.tryParse(item['lChannelId']?.toString() ?? '') ?? 0;
+      lines.add(
+        HuyaLineModel(
+          line: flvUrl,
+          hlsLine: item['sHlsUrl']?.toString() ?? '',
+          hlsAntiCode: item['sHlsAntiCode']?.toString() ?? '',
+          flvAntiCode: flvAntiCode,
+          lineType: HuyaLineType.flv,
+          streamName: streamName,
+          cdnType: item['sCdnType']?.toString() ?? '',
+          presenterUid: channelId,
+        ),
+      );
+    }
+    return lines;
+  }
+
+  /// 虎牙 PC Web FLV AntiCode 模板展开（对齐 `simple_live_app/crates/simple_live_sites/src/huya/template.rs`）。
+  /// 保留页面返回的 `wsTime`/`ctype`/`fs`/`fm`，仅用 `channelId` 展开 `u`/`seqid`/`wsSecret`/`codec=264`。
+  /// 若传入的是移动端模板（`t=103`），回退至 [processAnticode]。
+  String expandWebAntiCode(
+    String antiCode,
+    String streamName,
+    int channelId, {
+    int? nowMillis,
+  }) {
+    final cleaned = antiCode.replaceAll('&amp;', '&');
+    final fields = Uri.splitQueryString(cleaned);
+    final fmRaw = fields['fm'];
+    if (fmRaw == null || fmRaw.isEmpty || fields.containsKey('seqid')) {
+      return cleaned;
+    }
+    final tParam = fields['t'];
+    if (tParam == '103') {
+      final fallbackUid =
+          channelId > 0 ? channelId.toString() : getUid(t: 13, e: 10);
+      return processAnticode(cleaned, fallbackUid, streamName);
+    }
+    if (tParam != null && tParam.isNotEmpty && tParam != '0') {
+      return cleaned;
+    }
+    final ctype = fields['ctype'] ?? '';
+    final wsTime = fields['wsTime'] ?? '';
+    final fs = fields['fs'] ?? '';
+    if (ctype.isEmpty || wsTime.isEmpty || fs.isEmpty || channelId <= 0) {
+      return cleaned;
+    }
+    final fm = fmRaw.replaceAll(' ', '+');
+    String decoded;
+    try {
+      decoded = utf8.decode(base64.decode(fm));
+    } catch (_) {
+      return cleaned;
+    }
+    final prefix = decoded.endsWith(r'_$0_$1_$2_$3')
+        ? decoded.substring(0, decoded.length - r'_$0_$1_$2_$3'.length)
+        : decoded.split('_').first;
+    if (prefix.isEmpty) return cleaned;
+
+    final millis = nowMillis ?? DateTime.now().millisecondsSinceEpoch;
+    final seqId = millis + channelId;
+    final rotated = rotl64(channelId);
+    final tag = md5.convert(utf8.encode('$seqId|$ctype|0')).toString();
+    final wsSecret = md5
+        .convert(
+          utf8.encode('${prefix}_${rotated}_${streamName}_${tag}_$wsTime'),
+        )
+        .toString();
+
+    return Uri(
+      queryParameters: {
+        'wsSecret': wsSecret,
+        'wsTime': wsTime,
+        'seqid': seqId.toString(),
+        'ctype': ctype,
+        'ver': '1',
+        'fs': fs,
+        'fm': fm,
+        't': '0',
+        'u': rotated.toString(),
+        'codec': '264',
+      },
+    ).query;
+  }
+
   @override
   Future<LivePlayUrl> getPlayUrls({
     required LiveRoomDetail detail,
@@ -210,34 +430,54 @@ class HuyaSite implements LiveSite {
   }) async {
     var ls = <String>[];
     final urlData = detail.data as HuyaUrlDataModel;
+    var hasMobileLine = false;
     for (var element in quality.data["urls"]) {
       var line = element as HuyaLineModel;
+      if (Uri.splitQueryString(line.flvAntiCode.replaceAll('&amp;', '&'))['t'] ==
+          '103') {
+        hasMobileLine = true;
+      }
       var url = await getPlayUrl(line, quality.data["bitRate"], urlData.uid);
       ls.add(url);
     }
-    // 部分 CDN 节点对 m3u8 列表请求按次数限流（约20次后 403），
-    // 播放器持续刷新列表会触发。FLV 长连接虽被 CDN 约 120 秒掐断，
-    // 但断流重连逻辑可恢复，作为稳定回退排在 HLS 之后。
-    // 最新UA需要额外验证，此方法暂时弃用
-    // var ua = await getHuYaUA();
+    final headers = hasMobileLine
+        ? {"user-agent": kUserAgent}
+        : {"user-agent": kWebUserAgent};
     return LivePlayUrl(
       urls: ls,
-      headers: {"user-agent": kUserAgent},
+      headers: headers,
     );
   }
 
   Future<String> getPlayUrl(HuyaLineModel line, int bitRate, String uid) async {
     // 固定使用 FLV：
-    // - FLV 长连接虽有约 60-120 秒的服务端限制，但配合播放器
-    //   stream-lavf-o reconnect 参数可自动续流（实测 5 分钟零中断）；
-    // - HLS 列表刷新有累积次数配额（约 20 次后 403），撑不过 2 分钟，
-    //   且配额耗尽后重连也被拒，无法自动恢复，故不采用。
-    // 房间原始 HLS 域名（sHlsUrl）不能从 FLV 域名替换推导，
-    // 实测 hs-game.hls.huya.com 会返回空响应/403。
-    final antiCode = processAnticode(line.flvAntiCode, uid, line.streamName);
-    var url = '${line.line}/${line.streamName}.flv?$antiCode&codec=264';
-    // 注意：不追加 ratio 参数。部分房间（如 4K 赛事）的流文件不支持
-    // 高码率 ratio，追加后 CDN 直接返回 403。让 CDN 使用默认码率更稳定。
+    // - FLV 长连接配合播放器 stream-lavf-o reconnect 参数可自动续流；
+    // - HLS 列表刷新有累积次数配额（约 20 次后 403），无法自动恢复。
+    final cleaned = line.flvAntiCode.replaceAll('&amp;', '&');
+    final fields = Uri.splitQueryString(cleaned);
+    final isMobileTemplate = fields['t'] == '103';
+
+    final String antiCode;
+    if (isMobileTemplate) {
+      antiCode = processAnticode(cleaned, uid, line.streamName);
+    } else if (line.presenterUid > 0) {
+      antiCode = expandWebAntiCode(cleaned, line.streamName, line.presenterUid);
+    } else {
+      antiCode = processAnticode(cleaned, uid, line.streamName);
+    }
+
+    final base = line.line.endsWith('/')
+        ? line.line.substring(0, line.line.length - 1)
+        : line.line;
+    var url = '$base/${line.streamName}.flv?$antiCode';
+    if (!url.contains('codec=')) {
+      url += '&codec=264';
+    }
+    // PC Web 模板下实测多码率/高码率房间追加 ratio 均返回 HTTP 200（可确保切换清晰度生效）；
+    // 移动端 t=103 回退模板保留不追加 ratio，避免部分 4K 赛事房间 403。
+    if (!isMobileTemplate && bitRate > 0) {
+      url += '&ratio=$bitRate';
+    }
     return url;
   }
 
@@ -351,6 +591,102 @@ class HuyaSite implements LiveSite {
 
   @override
   Future<LiveRoomDetail> getRoomDetail({required String roomId}) async {
+    try {
+      return await _getRoomDetailFromWeb(roomId);
+    } catch (e) {
+      CoreLog.error(e);
+    }
+    return await _getRoomDetailFromMobile(roomId);
+  }
+
+  /// 优先从 PC 网页 `https://www.huya.com/{roomId}` 解析房间与流信息。
+  Future<LiveRoomDetail> _getRoomDetailFromWeb(String roomId) async {
+    final doc = await HttpClient.instance.getText(
+      '$webBaseUrl$roomId',
+      queryParameters: {},
+      header: {
+        'user-agent': kWebUserAgent,
+        'referer': webBaseUrl,
+      },
+    );
+    final roomData = extractJsVarObject(doc, 'var TT_ROOM_DATA');
+    final profileInfo = extractJsVarObject(doc, 'var TT_PROFILE_INFO');
+    if (roomData == null || profileInfo == null) {
+      throw CoreError('虎牙 PC 页面缺少房间数据');
+    }
+
+    final isReplay =
+        roomData['isReplay'] == true || roomData['isReplay'] == 1;
+    final isOn = roomData['isOn'] == true || roomData['isOn'] == 1;
+    final isLive = isOn && !isReplay;
+
+    final realRoomId = roomData['profileRoom']?.toString() ?? roomId;
+    var title = roomData['introduction']?.toString() ?? '';
+    if (title.isEmpty) {
+      title = '直播间 $realRoomId';
+    }
+
+    final huyaLines = <HuyaLineModel>[];
+    final huyaBitRates = <HuyaBitRateModel>[];
+    var topSid = 0;
+    var subSid = 0;
+
+    if (isLive) {
+      final stream = extractPlayerStreamObject(doc);
+      if (stream == null) {
+        throw CoreError('虎牙 PC 页面缺少播放流配置');
+      }
+      huyaLines.addAll(extractLinesFromWeb(stream));
+      huyaBitRates.addAll(extractBitRatesFromWeb(stream));
+      final dataList = stream['data'];
+      if (dataList is List && dataList.isNotEmpty && dataList.first is Map) {
+        final rawLines = dataList.first['gameStreamInfoList'];
+        if (rawLines is List) {
+          for (final line in rawLines.take(16)) {
+            if (line is! Map) continue;
+            final ch = int.tryParse(line['lChannelId']?.toString() ?? '') ?? 0;
+            final sub =
+                int.tryParse(line['lSubChannelId']?.toString() ?? '') ?? 0;
+            if (ch > 0 && sub > 0) {
+              topSid = ch;
+              subSid = sub;
+              break;
+            }
+          }
+        }
+      }
+      if (huyaLines.isEmpty) {
+        throw CoreError('虎牙 PC 页面未找到有效 FLV 线路');
+      }
+    }
+
+    final ayyuid = int.tryParse(profileInfo['yyid']?.toString() ?? '') ?? 0;
+    return LiveRoomDetail(
+      cover: roomData['screenshot']?.toString() ?? '',
+      online: int.tryParse(roomData['totalCount']?.toString() ?? '') ?? 0,
+      roomId: realRoomId,
+      title: title,
+      userName: profileInfo['nick']?.toString() ?? '',
+      userAvatar: profileInfo['avatar']?.toString() ?? '',
+      introduction: roomData['introduction']?.toString() ?? '',
+      notice: '',
+      status: isLive,
+      data: HuyaUrlDataModel(
+        url: '',
+        lines: huyaLines,
+        bitRates: huyaBitRates,
+        uid: getUid(t: 13, e: 10),
+      ),
+      danmakuData: HuyaDanmakuArgs(
+        ayyuid: ayyuid,
+        topSid: topSid,
+        subSid: subSid,
+      ),
+      url: 'https://www.huya.com/$roomId',
+    );
+  }
+
+  Future<LiveRoomDetail> _getRoomDetailFromMobile(String roomId) async {
     var roomInfo = await _getRoomInfo(roomId);
     var tLiveInfo = roomInfo["roomInfo"]["tLiveInfo"];
     var tProfileInfo = roomInfo["roomInfo"]["tProfileInfo"];
@@ -381,17 +717,20 @@ class HuyaSite implements LiveSite {
         );
       }
     }
-
     //清晰度
     var biterates = tLiveInfo["tLiveStreamInfo"]["vBitRateInfo"]["value"];
+    final seenRates = <int>{};
     for (var item in biterates) {
       var name = item["sDisplayName"].toString();
-      if (name.contains("HDR")) {
+      if (name.toUpperCase().contains("HDR")) {
         continue;
       }
-      huyaBiterates.add(
-        HuyaBitRateModel(bitRate: item["iBitRate"], name: name),
-      );
+      final bitRate = int.tryParse(item["iBitRate"].toString()) ?? 0;
+      if (seenRates.add(bitRate)) {
+        huyaBiterates.add(
+          HuyaBitRateModel(bitRate: bitRate, name: name),
+        );
+      }
     }
 
     var topSid = roomInfo["topSid"];
@@ -556,7 +895,7 @@ class HuyaSite implements LiveSite {
 
   int rotl64(int t) {
     final low = t & 0xFFFFFFFF;
-    final rotatedLow = ((low << 8) | (low >> 24)) & 0xFFFFFFFF;
+    final rotatedLow = ((low << 8) | (low >>> 24)) & 0xFFFFFFFF;
     final high = t & ~0xFFFFFFFF;
     return high | rotatedLow;
   }

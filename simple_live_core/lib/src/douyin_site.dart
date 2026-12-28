@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:simple_live_core/simple_live_core.dart';
 import 'package:simple_live_core/src/common/convert_helper.dart';
+import 'package:simple_live_core/src/common/douyin_pace_parser.dart';
 import 'package:simple_live_core/src/common/http_client.dart';
 import 'package:simple_live_core/src/scripts/douyin_sign.dart';
 
@@ -348,16 +349,149 @@ class DouyinSite implements LiveSite {
   }
 
   /// 通过WebRid获取直播间信息
-  /// - [webRid] 直播间RID
-  /// - 返回直播间信息
+  /// 优先走轻量 `web/enter` JSON API（秒开），失败或被风控拦截时自动降级至
+  /// 新版网页 `self.__pace_f.push` 静态分块解析（免 a_bogus 与额外 HEAD 请求）。
   Future<LiveRoomDetail> getRoomDetailByWebRid(String webRid) async {
     try {
-      var result = await _getRoomDetailByWebRidApi(webRid);
-      return result;
+      return await _getRoomDetailByWebRidApi(webRid);
     } catch (e) {
+      _logDebug("enter API 失败，回退网页 Pace 解析: $e");
       CoreLog.error(e);
     }
-    return await _getRoomDetailByWebRidHtml(webRid);
+    return await _getRoomDetailByWebRidPace(webRid);
+  }
+
+  /// 优先通过 `GET https://live.douyin.com/$webRid` 的 Pace 静态分块获取直播间信息，
+  /// 并从同一响应头 `set-cookie` 提取 `ttwid` 供弹幕复用。
+  Future<LiveRoomDetail> _getRoomDetailByWebRidPace(String webRid) async {
+    final requestHeaders = <String, dynamic>{
+      'Authority': kDefaultAuthority,
+      'Referer': kDefaultReferer,
+      'User-Agent': kDefaultUserAgent,
+    };
+    if (cookie.isNotEmpty) {
+      requestHeaders['Cookie'] = cookie;
+    } else if (_dynamicCookie.isNotEmpty) {
+      requestHeaders['Cookie'] = _dynamicCookie;
+    }
+
+    final resp = await HttpClient.instance.getResponse(
+      'https://live.douyin.com/$webRid',
+      header: requestHeaders,
+    );
+    final result = resp.data?.toString() ?? '';
+    if (result.isEmpty) {
+      throw Exception('抖音直播页返回为空');
+    }
+
+    // 检查是否触发安全验证/验证码页面
+    final titleMatch = RegExp(r'<title>([\s\S]*?)</title>').firstMatch(result);
+    final pageTitle = titleMatch?.group(1) ?? '';
+    if (result.contains('__ac_nonce') ||
+        pageTitle.contains('安全验证') ||
+        pageTitle.contains('验证码')) {
+      throw Exception('抖音直播页触发安全验证');
+    }
+
+    // 直接从当前响应提取 ttwid，无需额外 HEAD 请求
+    var dyCookie = cookie.isNotEmpty ? cookie : _dynamicCookie;
+    final setCookies = resp.headers['set-cookie'];
+    if (cookie.isEmpty && setCookies != null && setCookies.isNotEmpty) {
+      final extracted = StringBuffer();
+      for (final element in setCookies) {
+        final item = element.split(';').first.trim();
+        if (item.startsWith('ttwid=') ||
+            item.startsWith('__ac_nonce=') ||
+            item.startsWith('msToken=')) {
+          extracted.write('$item;');
+        }
+      }
+      if (extracted.isNotEmpty) {
+        dyCookie = extracted.toString();
+        _dynamicCookie = dyCookie;
+        _dynamicCookieTime = DateTime.now();
+      }
+    }
+
+    final roomStore = DouyinPaceParser.extractField(
+      result,
+      'roomStore',
+      accept: (value) {
+        if (value is! Map) return false;
+        final room = value['roomInfo']?['room'];
+        return room is Map && (room['status'] != null || room['id_str'] != null);
+      },
+    );
+    if (roomStore is! Map || roomStore['roomInfo'] is! Map) {
+      throw Exception('抖音直播页未找到 roomStore');
+    }
+
+    final roomInfo = Map<String, dynamic>.from(roomStore['roomInfo'] as Map);
+    final room = roomInfo['room'];
+    if (room is! Map) {
+      throw Exception('抖音直播页 roomInfo.room 缺失');
+    }
+    final roomId = room['id_str']?.toString() ?? '';
+    final owner = room['owner'] as Map?;
+    final anchor = roomInfo['anchor'] as Map?;
+    final roomStatus = (asT<int?>(room['status']) ?? 0) == 2;
+
+    if (roomStatus) {
+      _resolvePaceStreamReferences(result, room, roomInfo);
+    }
+
+    final userStore = DouyinPaceParser.extractField(result, 'userStore');
+    final odin = userStore is Map ? userStore['odin'] : null;
+    final userUniqueId = (odin is Map ? odin['user_unique_id']?.toString() : null) ??
+        generateRandomNumber(12).toString();
+
+    final streamData = roomStatus
+        ? (room['stream_url'] ?? roomInfo['web_stream_url'] ?? {})
+        : {};
+
+    final profile = roomStatus ? (owner ?? anchor) : (anchor ?? owner);
+    _logDebug("网页 Pace 解析成功: webRid=$webRid, status=$roomStatus");
+    return LiveRoomDetail(
+      roomId: webRid,
+      title: room['title']?.toString() ?? '',
+      cover: roomStatus ? (room['cover']?['url_list']?[0]?.toString() ?? '') : '',
+      userName: profile?['nickname']?.toString() ?? '',
+      userAvatar: profile?['avatar_thumb']?['url_list']?[0]?.toString() ?? '',
+      online: roomStatus
+          ? asT<int?>(room['room_view_stats']?['display_value']) ?? 0
+          : 0,
+      status: roomStatus,
+      url: 'https://live.douyin.com/$webRid',
+      introduction: owner?['signature']?.toString() ?? '',
+      notice: '',
+      danmakuData: DouyinDanmakuArgs(
+        webRid: webRid,
+        roomId: roomId,
+        userId: userUniqueId,
+        cookie: dyCookie,
+      ),
+      data: streamData,
+    );
+  }
+
+  /// 将 `stream_url` 与 `web_stream_url` 中的 `$1a` 文本引用还原为真实 JSON 字符串。
+  static void _resolvePaceStreamReferences(
+    String doc,
+    Map room,
+    Map roomInfo,
+  ) {
+    for (final root in [room['stream_url'], roomInfo['web_stream_url']]) {
+      if (root is! Map) continue;
+      final pullData = root['live_core_sdk_data']?['pull_data'];
+      if (pullData is! Map) continue;
+      final raw = pullData['stream_data'];
+      if (raw is String && raw.startsWith(r'$')) {
+        final resolved = DouyinPaceParser.resolveTextReference(doc, raw);
+        if (resolved != null && resolved.isNotEmpty) {
+          pullData['stream_data'] = resolved;
+        }
+      }
+    }
   }
 
   /// 通过WebRid访问直播间API，从API中获取直播间信息
@@ -409,9 +543,8 @@ class DouyinSite implements LiveSite {
     );
   }
 
-  /// 通过WebRid访问直播间网页，从网页HTML中获取直播间信息
-  /// - [webRid] 直播间RID
-  /// - 返回直播间信息
+  /// 通过WebRid访问直播间网页，从网页HTML中获取直播间信息（旧版 RENDER_DATA 回退）
+  // ignore: unused_element
   Future<LiveRoomDetail> _getRoomDetailByWebRidHtml(String webRid) async {
     var roomData = await _getRoomDataByHtml(webRid);
     var roomId = roomData["roomStore"]["roomInfo"]["room"]["id_str"].toString();
@@ -601,84 +734,159 @@ class DouyinSite implements LiveSite {
     return result;
   }
 
-  @override
-  Future<List<LivePlayQuality>> getPlayQualites({
-    required LiveRoomDetail detail,
-  }) async {
-    List<LivePlayQuality> qualities = [];
+  /// 直链回退画质显式映射表（替代旧的 length - level 下标反推）
+  static const List<({String id, String key, String name})> _directLevels = [
+    (id: 'origin', key: 'ORIGIN', name: '原画'),
+    (id: 'uhd', key: 'FULL_HD1', name: '蓝光'),
+    (id: 'hd', key: 'HD1', name: '超清'),
+    (id: 'sd', key: 'SD2', name: '高清'),
+    (id: 'ld', key: 'SD1', name: '标清'),
+  ];
+
+  static int _codecRank(String? name) {
+    final lower = name?.toLowerCase() ?? '';
+    if (lower == 'h264' || lower == 'avc' || lower == 'avc1') return 0;
+    if (lower == 'hevc' || lower == 'h265' || lower == 'hvc1' || lower == 'hev1') {
+      return 1;
+    }
+    return 2;
+  }
+
+  static int _lineCodecRank(Map? line) {
+    if (line == null) return 2;
+    dynamic params = line['sdk_params'];
+    if (params is String && params.trim().startsWith('{')) {
+      try {
+        params = json.decode(params);
+      } catch (_) {}
+    }
+    for (final scope in [if (params is Map) params, line]) {
+      for (final key in const ['VCodec', 'v_codec', 'video_codec']) {
+        final raw = scope[key]?.toString();
+        if (raw != null && raw.isNotEmpty) {
+          final rank = _codecRank(raw);
+          if (rank < 2) return rank;
+        }
+      }
+    }
+    return 2;
+  }
+
+  static bool _isQualityDisabled(Map entry) {
+    final disable = entry['disable'];
+    if (disable == true) return true;
+    if (disable is num && disable != 0) return true;
+    if (disable is String && disable.isNotEmpty && disable != '0' && disable != 'false') {
+      return true;
+    }
+    return false;
+  }
+
+  /// 从 `stream_url` 数据解析画质列表与线路（同时提取 main 与 backup，按 FLV + AVC 优先排序）。
+  static List<LivePlayQuality> extractPlayQualities(dynamic streamUrl) {
+    final qualities = <LivePlayQuality>[];
+    if (streamUrl is! Map) return qualities;
 
     try {
-      var liveCoreData = detail.data["live_core_sdk_data"];
+      final liveCoreData = streamUrl['live_core_sdk_data'];
+      final pullData = liveCoreData is Map ? liveCoreData['pull_data'] : null;
+      final options = pullData is Map ? pullData['options'] : null;
+      final qualityList = options is Map ? options['qualities'] as List? : null;
+      final streamDataStr =
+          pullData is Map ? (pullData['stream_data']?.toString() ?? '') : '';
 
-      if (liveCoreData == null) {
-        return qualities;
-      }
+      if (streamDataStr.trimLeft().startsWith('{') && qualityList != null) {
+        final qualityData = json.decode(streamDataStr)['data'];
+        if (qualityData is Map) {
+          final sortedEntries = qualityList.whereType<Map>().toList()
+            ..sort((a, b) {
+              final la = int.tryParse(a['level']?.toString() ?? '') ?? 0;
+              final lb = int.tryParse(b['level']?.toString() ?? '') ?? 0;
+              return lb.compareTo(la);
+            });
+          final seenKeys = <String>{};
+          for (final quality in sortedEntries) {
+            if (_isQualityDisabled(quality)) continue;
+            final sdkKey = quality['sdk_key']?.toString() ?? '';
+            if (sdkKey.isEmpty || !seenKeys.add(sdkKey)) continue;
+            final group = qualityData[sdkKey];
+            if (group is! Map) continue;
 
-      var pullData = liveCoreData["pull_data"];
+            final candidates = <({bool hls, int codec, String url})>[];
+            for (final slot in const ['main', 'backup']) {
+              final line = group[slot];
+              if (line is! Map) continue;
+              final codec = _lineCodecRank(line);
+              for (final field in const ['flv', 'hls', 'm3u8', 'hls_url', 'm3u8_url']) {
+                final addr = line[field]?.toString() ?? '';
+                if (addr.isNotEmpty) {
+                  candidates.add((
+                    hls: field != 'flv',
+                    codec: codec,
+                    url: addr,
+                  ));
+                }
+              }
+            }
+            candidates.sort((a, b) {
+              if (a.hls != b.hls) return a.hls ? 1 : -1;
+              return a.codec.compareTo(b.codec);
+            });
 
-      if (pullData == null) {
-        return qualities;
-      }
-
-      var options = pullData["options"];
-
-      var qulityList = options?["qualities"];
-
-      var streamData = pullData["stream_data"]?.toString() ?? "";
-
-      if (!streamData.startsWith('{')) {
-        var flvList = (detail.data["flv_pull_url"] as Map).values
-            .cast<String>()
-            .toList();
-        var hlsList = (detail.data["hls_pull_url_map"] as Map).values
-            .cast<String>()
-            .toList();
-        for (var quality in qulityList) {
-          int level = quality["level"];
-          List<String> urls = [];
-          var flvIndex = flvList.length - level;
-          if (flvIndex >= 0 && flvIndex < flvList.length) {
-            urls.add(flvList[flvIndex]);
-          }
-          var hlsIndex = hlsList.length - level;
-          if (hlsIndex >= 0 && hlsIndex < hlsList.length) {
-            urls.add(hlsList[hlsIndex]);
-          }
-          var qualityItem = LivePlayQuality(
-            quality: quality["name"],
-            sort: level,
-            data: urls,
-          );
-          if (urls.isNotEmpty) {
-            qualities.add(qualityItem);
+            final urls = <String>[];
+            final seenUrls = <String>{};
+            for (final c in candidates) {
+              final dedupKey = c.url
+                  .replaceFirst(RegExp(r'^https?://'), '');
+              if (seenUrls.add(dedupKey)) {
+                urls.add(c.url);
+              }
+            }
+            if (urls.isNotEmpty) {
+              final name = quality['name']?.toString() ?? sdkKey;
+              final level = int.tryParse(quality['level']?.toString() ?? '') ?? 0;
+              qualities.add(
+                LivePlayQuality(
+                  quality: name,
+                  sort: level,
+                  data: urls,
+                ),
+              );
+            }
           }
         }
-      } else {
-        var qualityData = json.decode(streamData)["data"] as Map;
+      }
 
-        for (var quality in qulityList) {
-          List<String> urls = [];
-
-          var flvUrl = qualityData[quality["sdk_key"]]?["main"]?["flv"]
-              ?.toString();
-
-          if (flvUrl != null && flvUrl.isNotEmpty) {
-            urls.add(flvUrl);
+      // 回退：直链映射表（ORIGIN / FULL_HD1 / HD1 / SD2 / SD1）
+      if (qualities.isEmpty) {
+        final flvMap = streamUrl['flv_pull_url'] as Map?;
+        final hlsMap = streamUrl['hls_pull_url_map'] as Map?;
+        for (var i = 0; i < _directLevels.length; i++) {
+          final levelDef = _directLevels[i];
+          Map? meta;
+          if (qualityList != null) {
+            for (final item in qualityList) {
+              if (item is Map && item['sdk_key']?.toString() == levelDef.id) {
+                meta = item;
+                break;
+              }
+            }
+            if (meta != null && _isQualityDisabled(meta)) continue;
           }
-          var hlsUrl = qualityData[quality["sdk_key"]]?["main"]?["hls"]
-              ?.toString();
-
-          if (hlsUrl != null && hlsUrl.isNotEmpty) {
-            urls.add(hlsUrl);
-          }
-
-          var qualityItem = LivePlayQuality(
-            quality: quality["name"],
-            sort: quality["level"],
-            data: urls,
-          );
+          final urls = <String>[];
+          final flvUrl = flvMap?[levelDef.key]?.toString() ?? '';
+          if (flvUrl.isNotEmpty) urls.add(flvUrl);
+          final hlsUrl = hlsMap?[levelDef.key]?.toString() ?? '';
+          if (hlsUrl.isNotEmpty) urls.add(hlsUrl);
           if (urls.isNotEmpty) {
-            qualities.add(qualityItem);
+            final label = meta?['name']?.toString();
+            qualities.add(
+              LivePlayQuality(
+                quality: (label != null && label.isNotEmpty) ? label : levelDef.name,
+                sort: _directLevels.length - i,
+                data: urls,
+              ),
+            );
           }
         }
       }
@@ -686,10 +894,16 @@ class DouyinSite implements LiveSite {
       CoreLog.error(e);
       CoreLog.error(stackTrace);
     }
-    // var qualityData = json.decode(
-    //     detail.data["live_core_sdk_data"]["pull_data"]["stream_data"])["data"];
 
     qualities.sort((a, b) => b.sort.compareTo(a.sort));
+    return qualities;
+  }
+
+  @override
+  Future<List<LivePlayQuality>> getPlayQualites({
+    required LiveRoomDetail detail,
+  }) async {
+    final qualities = extractPlayQualities(detail.data);
     _logDebug("获取到的画质列表: ${qualities.map((q) => q.quality).toList()}");
     return qualities;
   }
@@ -699,7 +913,7 @@ class DouyinSite implements LiveSite {
     required LiveRoomDetail detail,
     required LivePlayQuality quality,
   }) async {
-    // 返回列表的副本，防止外部 clear() 影响原始数据
+    // 返回列表的副本，防止外部 clear() 影响原始数据（不传额外 headers，避免 media_kit 异步 FFI hook 开销）
     return LivePlayUrl(urls: List<String>.from(quality.data));
   }
 
