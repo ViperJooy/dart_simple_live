@@ -648,6 +648,14 @@ class DouyuSite implements LiveSite {
     );
   }
 
+  static const _searchPageSize = 20;
+
+  static bool _hasMoreSearchResults(Map data, int page, int count) {
+    final total = int.tryParse(data["total"].toString());
+    if (total == null) return count >= _searchPageSize;
+    return count > 0 && page * _searchPageSize < total;
+  }
+
   @override
   Future<LiveSearchRoomResult> searchRooms(
     String keyword, {
@@ -656,7 +664,11 @@ class DouyuSite implements LiveSite {
     var did = generateRandomString(32);
     var result = await HttpClient.instance.getJson(
       "https://www.douyu.com/japi/search/api/searchShow",
-      queryParameters: {"kw": keyword, "page": page, "pageSize": 20},
+      queryParameters: {
+        "kw": keyword,
+        "page": page,
+        "pageSize": _searchPageSize,
+      },
       header: {
         'User-Agent': kWebUserAgent,
         'referer': 'https://www.douyu.com/search/',
@@ -677,7 +689,7 @@ class DouyuSite implements LiveSite {
       );
       items.add(roomItem);
     }
-    var hasMore = result["data"]["relateShow"].isNotEmpty;
+    final hasMore = _hasMoreSearchResults(result["data"], page, items.length);
     return LiveSearchRoomResult(hasMore: hasMore, items: items);
   }
 
@@ -718,7 +730,7 @@ class DouyuSite implements LiveSite {
       queryParameters: {
         "kw": keyword,
         "page": page,
-        "pageSize": 20,
+        "pageSize": _searchPageSize,
         "filterType": 1,
       },
       header: {
@@ -742,7 +754,7 @@ class DouyuSite implements LiveSite {
       );
       items.add(roomItem);
     }
-    var hasMore = result["data"]["relateUser"].isNotEmpty;
+    final hasMore = _hasMoreSearchResults(result["data"], page, items.length);
     return LiveSearchAnchorResult(hasMore: hasMore, items: items);
   }
 

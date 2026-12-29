@@ -11,10 +11,10 @@ import 'package:simple_live_app/routes/route_path.dart';
 
 class HomeController extends GetxController
     with GetSingleTickerProviderStateMixin {
+  final sites = Sites.supportSites;
   late TabController tabController;
   HomeController() {
-    tabController =
-        TabController(length: Sites.supportSites.length, vsync: this);
+    tabController = TabController(length: sites.length, vsync: this);
   }
 
   StreamSubscription<dynamic>? streamSubscription;
@@ -29,7 +29,7 @@ class HomeController extends GetxController
         }
       },
     );
-    for (var site in Sites.supportSites) {
+    for (var site in sites) {
       Get.put(HomeListController(site), tag: site.id);
     }
 
@@ -39,13 +39,12 @@ class HomeController extends GetxController
   void refreshOrScrollTop() {
     var tabIndex = tabController.index;
     BasePageController controller;
-    controller =
-        Get.find<HomeListController>(tag: Sites.supportSites[tabIndex].id);
+    controller = Get.find<HomeListController>(tag: sites[tabIndex].id);
     controller.scrollToTopOrRefresh();
   }
 
   void toSearch() {
-    Get.toNamed(RoutePath.kSearch);
+    Get.toNamed(RoutePath.kSearch, arguments: sites[tabController.index].id);
   }
 
   @override

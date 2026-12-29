@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/app_style.dart';
-import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/modules/home/home_controller.dart';
 import 'package:simple_live_app/modules/home/home_list_view.dart';
 
@@ -19,7 +18,7 @@ class HomePage extends GetView<HomeController> {
           isScrollable: true,
           indicatorSize: TabBarIndicatorSize.label,
           tabAlignment: TabAlignment.center,
-          tabs: Sites.supportSites
+          tabs: controller.sites
               .map(
                 (e) => Tab(
                   //text: e.name,
@@ -47,7 +46,7 @@ class HomePage extends GetView<HomeController> {
       ),
       body: TabBarView(
         controller: controller.tabController,
-        children: Sites.supportSites
+        children: controller.sites
             .map(
               (e) => HomeListView(
                 e.id,

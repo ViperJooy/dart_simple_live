@@ -797,6 +797,10 @@ class HuyaSite implements LiveSite {
     String keyword, {
     int page = 1,
   }) async {
+    // 虎牙的直播间结果在 start 非零时会重复返回前 40 条。
+    // 从头请求到当前页末尾，再切出这一页。
+    const pageSize = 20;
+    final end = page * pageSize;
     var resultText = await HttpClient.instance.getJson(
       "https://search.cdn.huya.com/",
       queryParameters: {
@@ -807,13 +811,14 @@ class HuyaSite implements LiveSite {
         "v": 4,
         "typ": -5,
         "livestate": 0,
-        "rows": 20,
-        "start": (page - 1) * 20,
+        "rows": end,
+        "start": 0,
       },
     );
-    var result = json.decode(resultText);
+    final rooms = json.decode(resultText)["response"]["3"];
+    final docs = rooms["docs"] as List;
     var items = <LiveRoomItem>[];
-    for (var item in result["response"]["3"]["docs"]) {
+    for (var item in docs.skip(end - pageSize).take(pageSize)) {
       var cover = item["game_screenshot"].toString();
       if (!cover.contains("?")) {
         cover += "?x-oss-process=style/w338_h190&";
@@ -833,7 +838,7 @@ class HuyaSite implements LiveSite {
       );
       items.add(roomItem);
     }
-    var hasMore = result["response"]["3"]["numFound"] > (page * 20);
+    final hasMore = items.isNotEmpty && rooms["numFound"] > end;
     return LiveSearchRoomResult(hasMore: hasMore, items: items);
   }
 
@@ -842,6 +847,8 @@ class HuyaSite implements LiveSite {
     String keyword, {
     int page = 1,
   }) async {
+    // 主播结果按 40 条分组，使用 20 条的偏移会跳过或重复一组。
+    const pageSize = 40;
     var resultText = await HttpClient.instance.getJson(
       "https://search.cdn.huya.com/",
       queryParameters: {
@@ -852,8 +859,8 @@ class HuyaSite implements LiveSite {
         "v": 1,
         "typ": -5,
         "livestate": 0,
-        "rows": 20,
-        "start": (page - 1) * 20,
+        "rows": pageSize,
+        "start": (page - 1) * pageSize,
       },
     );
     var result = json.decode(resultText);
@@ -867,7 +874,7 @@ class HuyaSite implements LiveSite {
       );
       items.add(anchorItem);
     }
-    var hasMore = result["response"]["1"]["numFound"] > (page * 20);
+    var hasMore = result["response"]["1"]["numFound"] > page * pageSize;
     return LiveSearchAnchorResult(hasMore: hasMore, items: items);
   }
 

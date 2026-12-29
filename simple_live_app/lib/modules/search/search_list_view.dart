@@ -42,7 +42,7 @@ class SearchListView extends StatelessWidget {
                 crossAxisSpacing: 12,
                 crossAxisCount: userRowCount,
                 pageController: controller,
-                firstRefresh: true,
+                firstRefresh: false,
                 itemBuilder: (_, i) {
                   var item = controller.list[i] as LiveAnchorItem;
 
