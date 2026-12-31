@@ -89,24 +89,42 @@ mixin PlayerMixin {
         'reconnect=1,reconnect_streamed=1,reconnect_delay_max=2');
   }
 
+  String get _iosDecoder {
+    final settings = AppSettingsController.instance;
+    if (settings.customPlayerOutput.value) {
+      return settings.videoHardwareDecoder.value;
+    }
+    return settings.hardwareDecode.value ? 'auto-copy' : 'no';
+  }
+
   /// 视频控制器
   late final videoController = VideoController(
     player,
-    configuration: AppSettingsController.instance.customPlayerOutput.value
+    configuration: Platform.isIOS
         ? VideoControllerConfiguration(
-            vo: AppSettingsController.instance.videoOutputDriver.value,
-            hwdec: AppSettingsController.instance.videoHardwareDecoder.value,
+            // Keep one libmpv software surface alive through PiP transitions.
+            // Hardware decoding can still copy frames into that surface.
+            enableHardwareAcceleration: false,
+            hwdec: _iosDecoder,
+            vo: AppSettingsController.instance.customPlayerOutput.value
+                ? AppSettingsController.instance.videoOutputDriver.value
+                : 'libmpv',
           )
-        : AppSettingsController.instance.playerCompatMode.value
-            ? const VideoControllerConfiguration(
-                vo: 'mediacodec_embed',
-                hwdec: 'mediacodec',
+        : AppSettingsController.instance.customPlayerOutput.value
+            ? VideoControllerConfiguration(
+                vo: AppSettingsController.instance.videoOutputDriver.value,
+                hwdec: AppSettingsController.instance.videoHardwareDecoder.value,
               )
-            : VideoControllerConfiguration(
-                enableHardwareAcceleration:
-                    AppSettingsController.instance.hardwareDecode.value,
-                androidAttachSurfaceAfterVideoParameters: false,
-              ),
+            : AppSettingsController.instance.playerCompatMode.value
+                ? const VideoControllerConfiguration(
+                    vo: 'mediacodec_embed',
+                    hwdec: 'mediacodec',
+                  )
+                : VideoControllerConfiguration(
+                    enableHardwareAcceleration:
+                        AppSettingsController.instance.hardwareDecode.value,
+                    androidAttachSurfaceAfterVideoParameters: false,
+                  ),
   );
 }
 
@@ -515,11 +533,6 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
   bool get shouldSurvivePageUnmountForIosPip =>
       Platform.isIOS && (isIosPipActive.value || isIosPipStarting);
 
-  String get _currentIosHwdec =>
-      AppSettingsController.instance.customPlayerOutput.value
-          ? AppSettingsController.instance.videoHardwareDecoder.value
-          : 'auto';
-
   bool get _iosAutoStartPipOnBackground =>
       !AppSettingsController.instance.playerAutoPause.value;
 
@@ -673,7 +686,7 @@ mixin PlayerSystemMixin on PlayerMixin, PlayerStateMixin, PlayerDanmakuMixin {
         handle: handle,
         isPlaying: player.state.playing,
         autoStartOnBackground: _iosAutoStartPipOnBackground,
-        hwdec: _currentIosHwdec,
+        hwdec: _iosDecoder,
       );
       _iosPipPrepared = prepared;
     } catch (e) {

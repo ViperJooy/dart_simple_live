@@ -1047,7 +1047,12 @@ private final class UnifiedVideoOutput {
       renderedBuffer = slot.pixelBuffer
 
     case .software:
-      let (swW, swH) = computeCappedEvenSize(width: Int(size.width), height: Int(size.height))
+      // Only downscale when Flutter no longer needs the full-size image.
+      let pipOnly = feedPip && (isInBackground || !flutterSurfaceAttached)
+      let (swW, swH) = computeCappedEvenSize(
+        width: Int(size.width), height: Int(size.height),
+        maxEdge: pipOnly ? 640 : Double(max(size.width, size.height))
+      )
       guard let pool = ensureSwPoolOnRenderQueue(width: swW, height: swH) else {
         return
       }
